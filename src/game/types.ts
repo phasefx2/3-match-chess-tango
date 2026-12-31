@@ -12,7 +12,7 @@ export type PieceMood = 'normal' | 'excited' | 'shocked' | 'dizzy' | 'cool' | 'c
 
 export type GameMode = 'classic' | 'blitz' | 'zen' | 'duel';
 
-export type DuelTargetMargin = 4 | 6 | 8;
+export type DuelTargetMargin = 12 | 18 | 24;
 
 export type DuelOutcome = 'victory' | 'defeat' | null;
 

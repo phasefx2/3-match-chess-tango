@@ -93,7 +93,7 @@ export default function App() {
   const [mode, setMode] = useState<GameMode>('classic');
   const [prefs, setPrefs] = useState<AppearancePrefs>(() => loadAppearancePrefs());
   const [duelSide, setDuelSide] = useState<PieceColor>('w');
-  const [duelTarget, setDuelTarget] = useState<DuelTargetMargin>(6);
+  const [duelTarget, setDuelTarget] = useState<DuelTargetMargin>(18);
   const [duelOutcome, setDuelOutcome] = useState<DuelOutcome>(null);
   const [flipped, setFlipped] = useState<boolean>(false);
 

@@ -138,7 +138,7 @@ export function HighScoresModal({ records, onClose }: HighScoresModalProps) {
     { label: 'Blitz (90 Seconds)', score: records.blitz, sub: '' },
     { label: 'Zen (Endless)', score: records.zen, sub: '' },
     {
-      label: 'Material Duel (±4 / ±6 / ±8)',
+      label: 'Material Duel (±12 / ±18 / ±24)',
       score: records.duel,
       sub: `${records.duelWins}W – ${records.duelLosses}L`,
     },
@@ -231,7 +231,7 @@ export function GameOverModal({
   promotions,
   duelOutcome = null,
   duelSide = 'w',
-  duelTarget = 6,
+  duelTarget = 18,
   captured,
   movesMade = 0,
   pieceStyle = 'quirky',

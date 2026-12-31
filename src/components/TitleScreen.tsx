@@ -54,7 +54,7 @@ const MODE_OPTIONS: {
   {
     id: 'duel',
     name: 'Material Duel',
-    rule: '±4 / ±6 / ±8',
+    rule: '±12 / ±18 / ±24',
     summary: '2-color battle. Pure-color matches capture enemy pieces—win by material lead.',
   },
 ];
@@ -164,7 +164,7 @@ export function TitleScreen({
               <div className="space-y-1">
                 <div className="text-[11px] font-medium text-[#A39D94]">Win / Lose Margin</div>
                 <div className="inline-flex rounded-md bg-[#11151B] p-0.5 border border-white/10">
-                  {([4, 6, 8] as DuelTargetMargin[]).map((margin) => (
+                  {([12, 18, 24] as DuelTargetMargin[]).map((margin) => (
                     <button
                       key={margin}
                       type="button"
