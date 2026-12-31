@@ -114,11 +114,12 @@ export function PieceGuideModal({
             </p>
           </div>
           <div>
-            <div className="font-semibold text-[#F6F1E7]">2-Color &amp; Material Duel Rules</div>
+            <div className="font-semibold text-[#F6F1E7]">2-Color, Capture &amp; Material Duel</div>
             <p className="mt-1 text-[#A39D94] leading-relaxed">
-              White pawns advance toward Rank 8; Black pawns advance toward Rank 1. Mixed-color
-              matches score points, while pure same-color matches also capture an opposite-color
-              piece (P=1, N=3, B=3, K=4, R=5, Q=9) to the board edge!
+              White pawns advance toward Rank 8; Black pawns advance toward Rank 1. Enable{' '}
+              <strong>Capture &amp; Shift</strong> to capture any piece and drop the vacated file
+              down to form a Match-3. Pure same-color matches capture an opposite-color piece
+              (P=1, N=3, B=3, K=4, R=5, Q=9) to the board edge!
             </p>
           </div>
         </div>

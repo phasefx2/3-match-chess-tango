@@ -20,6 +20,7 @@ const DEFAULT_PREFS: AppearancePrefs = {
   quirkyEyes: true,
   boardTheme: 'walnut',
   colorMode: 'six-color',
+  moveMechanic: 'swap',
 };
 
 export function loadHighScores(): HighScoreRecord {
@@ -135,6 +136,7 @@ export function loadAppearancePrefs(): AppearancePrefs {
           ? parsed.boardTheme
           : 'walnut',
       colorMode: parsed.colorMode === 'two-color' ? 'two-color' : 'six-color',
+      moveMechanic: parsed.moveMechanic === 'capture' ? 'capture' : 'swap',
     };
   } catch {
     return { ...DEFAULT_PREFS };

@@ -8,6 +8,8 @@ export type PieceStyle = 'quirky' | 'staunton';
 
 export type ColorMode = 'six-color' | 'two-color';
 
+export type MoveMechanic = 'swap' | 'capture';
+
 export type PieceMood = 'normal' | 'excited' | 'shocked' | 'dizzy' | 'cool' | 'confused';
 
 export type GameMode = 'classic' | 'blitz' | 'zen' | 'duel';
@@ -98,6 +100,7 @@ export interface AppearancePrefs {
   quirkyEyes: boolean;
   boardTheme: BoardThemeId;
   colorMode: ColorMode;
+  moveMechanic: MoveMechanic;
 }
 
 export interface SwapAnimState {
@@ -107,6 +110,13 @@ export interface SwapAnimState {
   fromType: PieceType;
   toType: PieceType;
   phase: 'forward' | 'bounce';
+  mechanic?: MoveMechanic;
+  capturedVictim?: {
+    type: PieceType;
+    color: PieceColor;
+    row: number;
+    col: number;
+  } | null;
 }
 
 export interface RankInfo {

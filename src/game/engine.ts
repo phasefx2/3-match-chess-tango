@@ -6,6 +6,7 @@ import {
   Coord,
   MatchGroup,
   MatchTier,
+  MoveMechanic,
   PieceColor,
   PieceType,
   ValidSwap,
@@ -52,6 +53,116 @@ export function swapPiecesOnBoard(board: BoardGrid, a: Coord, b: Coord): BoardGr
   next[b.row][b.col] = pieceA ? { ...pieceA, row: b.row, col: b.col, isNew: false } : null;
 
   return next;
+}
+
+/**
+ * Moves the attacking piece at `from` onto `to` (removing the victim) and vacates `from`.
+ */
+export function applyCaptureOnly(board: BoardGrid, from: Coord, to: Coord): BoardGrid {
+  const next = cloneBoard(board);
+  const attacker = next[from.row][from.col];
+  next[from.row][from.col] = null;
+  next[to.row][to.col] = attacker
+    ? { ...attacker, row: to.row, col: to.col, isNew: false }
+    : null;
+  return next;
+}
+
+/**
+ * Shifts column `vacated.col` downward toward the visual bottom to fill the vacated square.
+ * When `refillTop` is true, spawns a fresh random piece at the visual top; when false, leaves it null
+ * for deterministic Match-3 validation.
+ */
+export function shiftVacatedColumn(
+  board: BoardGrid,
+  vacated: Coord,
+  flipped = false,
+  refillTop = true
+): BoardGrid {
+  const next = cloneBoard(board);
+  const col = vacated.col;
+  const survivors: BoardPiece[] = [];
+
+  if (!flipped) {
+    for (let row = BOARD_SIZE - 1; row >= 0; row--) {
+      const piece = next[row][col];
+      if (piece) survivors.push(piece);
+    }
+
+    let writeRow = BOARD_SIZE - 1;
+    for (const piece of survivors) {
+      next[writeRow][col] = {
+        ...piece,
+        row: writeRow,
+        col,
+        isNew: false,
+        isClearing: false,
+      };
+      writeRow--;
+    }
+
+    while (writeRow >= 0) {
+      next[writeRow][col] = refillTop
+        ? {
+            id: allocatePieceId(),
+            type: randomPieceType(),
+            color: randomPieceColor(),
+            row: writeRow,
+            col,
+            isNew: true,
+            isClearing: false,
+          }
+        : null;
+      writeRow--;
+    }
+  } else {
+    for (let row = 0; row < BOARD_SIZE; row++) {
+      const piece = next[row][col];
+      if (piece) survivors.push(piece);
+    }
+
+    let writeRow = 0;
+    for (const piece of survivors) {
+      next[writeRow][col] = {
+        ...piece,
+        row: writeRow,
+        col,
+        isNew: false,
+        isClearing: false,
+      };
+      writeRow++;
+    }
+
+    while (writeRow < BOARD_SIZE) {
+      next[writeRow][col] = refillTop
+        ? {
+            id: allocatePieceId(),
+            type: randomPieceType(),
+            color: randomPieceColor(),
+            row: writeRow,
+            col,
+            isNew: true,
+            isClearing: false,
+          }
+        : null;
+      writeRow++;
+    }
+  }
+
+  return next;
+}
+
+/**
+ * Performs a Capture & Shift move: captures the piece at `to` with `from` and shifts `from.col`.
+ */
+export function captureAndShiftBoard(
+  board: BoardGrid,
+  from: Coord,
+  to: Coord,
+  flipped = false,
+  refillTop = true
+): BoardGrid {
+  return shiftVacatedColumn(applyCaptureOnly(board, from, to), from, flipped, refillTop);
 }
 
 /**
@@ -455,10 +566,18 @@ export function collapseAndRefillBoard(
  */
 export function findAllValidSwaps(
   board: BoardGrid,
-  options?: { twoColorMode?: boolean; preferredSide?: PieceColor | null }
+  options?: {
+    twoColorMode?: boolean;
+    preferredSide?: PieceColor | null;
+    moveMechanic?: MoveMechanic;
+    flipped?: boolean;
+  }
 ): ValidSwap[] {
   const twoColorMode = options?.twoColorMode ?? false;
   const preferredSide = options?.preferredSide ?? null;
+  const mechanic: MoveMechanic = options?.moveMechanic ?? 'swap';
+  const flipped = options?.flipped ?? false;
+  const allowSameType = mechanic === 'capture';
   const valid: ValidSwap[] = [];
 
   for (let r = 0; r < BOARD_SIZE; r++) {
@@ -467,10 +586,13 @@ export function findAllValidSwaps(
       if (!piece) continue;
 
       const from: Coord = { row: r, col: c };
-      const targets = getLegalSwapTargets(board, from, twoColorMode);
+      const targets = getLegalSwapTargets(board, from, twoColorMode, allowSameType);
 
       for (const to of targets) {
-        const simulated = swapPiecesOnBoard(board, from, to);
+        const simulated =
+          mechanic === 'capture'
+            ? captureAndShiftBoard(board, from, to, flipped, false)
+            : swapPiecesOnBoard(board, from, to);
         const matches = findMatches(simulated, twoColorMode);
         if (matches.length > 0) {
           const cleared = expandMatchedCells(matches);
@@ -515,7 +637,11 @@ export function findAllValidSwaps(
  * Generates an initial 8x8 chessboard with zero pre-existing 3-matches
  * and at least 5 valid chess-movement match swaps.
  */
-export function createInitialBoard(twoColorMode = false): BoardGrid {
+export function createInitialBoard(
+  twoColorMode = false,
+  moveMechanic: MoveMechanic = 'swap',
+  flipped = false
+): BoardGrid {
   for (let attempt = 0; attempt < 40; attempt++) {
     const board: BoardGrid = Array.from({ length: BOARD_SIZE }, () =>
       Array.from({ length: BOARD_SIZE }, () => null)
@@ -553,7 +679,7 @@ export function createInitialBoard(twoColorMode = false): BoardGrid {
       }
     }
 
-    if (findAllValidSwaps(board, { twoColorMode }).length >= 5) {
+    if (findAllValidSwaps(board, { twoColorMode, moveMechanic, flipped }).length >= 5) {
       return board;
     }
   }
@@ -578,7 +704,12 @@ function createInitialBoardFallback(): BoardGrid {
  * Shuffles the board's existing pieces cleanly so there are zero immediate matches
  * and at least 3 playable chess swaps, preserving piece IDs for crisp visual transition.
  */
-export function reshuffleBoard(board: BoardGrid, twoColorMode = false): BoardGrid {
+export function reshuffleBoard(
+  board: BoardGrid,
+  twoColorMode = false,
+  moveMechanic: MoveMechanic = 'swap',
+  flipped = false
+): BoardGrid {
   const pieces: BoardPiece[] = [];
   for (let r = 0; r < BOARD_SIZE; r++) {
     for (let c = 0; c < BOARD_SIZE; c++) {
@@ -613,11 +744,11 @@ export function reshuffleBoard(board: BoardGrid, twoColorMode = false): BoardGri
 
     if (
       findMatches(candidate, twoColorMode).length === 0 &&
-      findAllValidSwaps(candidate, { twoColorMode }).length >= 3
+      findAllValidSwaps(candidate, { twoColorMode, moveMechanic, flipped }).length >= 3
     ) {
       return candidate;
     }
   }
 
-  return createInitialBoard(twoColorMode);
+  return createInitialBoard(twoColorMode, moveMechanic, flipped);
 }

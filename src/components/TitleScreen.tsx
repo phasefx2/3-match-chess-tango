@@ -7,6 +7,7 @@ import {
   DuelTargetMargin,
   GameMode,
   HighScoreRecord,
+  MoveMechanic,
   PieceColor,
   PieceStyle,
 } from '../game/types';
@@ -214,6 +215,39 @@ export function TitleScreen({
               </div>
             </div>
           )}
+
+          {/* Move Style Toggle (Applies to all modes) */}
+          <div className="rounded-lg bg-[#161A22] border border-[#2A303B] p-3 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-medium text-[#F1ECE2]">Move Style</div>
+              <div className="text-[11px] text-[#9C978E]">
+                {prefs.moveMechanic === 'capture'
+                  ? 'Capture any piece & shift the vacated file down to form a Match-3'
+                  : 'Swap two pieces along a legal chess movement pattern'}
+              </div>
+            </div>
+            <div className="inline-flex rounded-md bg-[#11151B] p-0.5 border border-white/10">
+              {(
+                [
+                  { id: 'swap', label: 'Swap' },
+                  { id: 'capture', label: 'Capture & Shift' },
+                ] as { id: MoveMechanic; label: string }[]
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onUpdatePrefs({ moveMechanic: opt.id })}
+                  className={`px-3 py-1 rounded text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    prefs.moveMechanic === opt.id
+                      ? 'bg-[#D99B26] text-[#11151B] font-semibold'
+                      : 'text-[#CFCAC0] hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
 
           {/* Style & Board Theme Row */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[#161A22] border border-[#2A303B] px-3.5 py-2.5">

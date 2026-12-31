@@ -10,6 +10,7 @@ import {
   Coord,
   DuelTargetMargin,
   FloatingCallout,
+  MoveMechanic,
   PieceColor,
   PieceMood,
   PieceStyle,
@@ -26,6 +27,7 @@ interface ChessMatchBoardProps {
   pieceStyle: PieceStyle;
   quirkyEyes: boolean;
   colorMode: ColorMode;
+  moveMechanic: MoveMechanic;
   flipped: boolean;
   captured?: CapturedPiecesState;
   duelSide?: PieceColor | null;
@@ -149,6 +151,7 @@ export function ChessMatchBoard({
   pieceStyle,
   quirkyEyes,
   colorMode,
+  moveMechanic,
   flipped,
   captured,
   duelSide = null,
@@ -428,7 +431,11 @@ export function ChessMatchBoard({
                                 : 'Black '
                               : ''
                           }${PIECE_META[piece.type].name}${
-                            isLegalTarget ? ' (legal swap target)' : ''
+                            isLegalTarget
+                              ? moveMechanic === 'capture'
+                                ? ' (legal capture target)'
+                                : ' (legal swap target)'
+                              : ''
                           }`
                         : toAlgebraic(coord);
 
@@ -649,7 +656,10 @@ export function ChessMatchBoard({
                         customInnerStyle = {
                           transform: `translateY(${-phys.liftPct}%) scale(${phys.scaleX}, ${phys.scaleY}) rotate(${phys.rotationDeg}deg)`,
                         };
-                      } else if (coordsEqual(swapAnim.from, piece)) {
+                      } else if (
+                        swapAnim.mechanic !== 'capture' &&
+                        coordsEqual(swapAnim.from, piece)
+                      ) {
                         isSwappingPiece = true;
                         const dx = toDisplayCol(swapAnim.from.col) - toDisplayCol(swapAnim.to.col);
                         const dy = toDisplayRow(swapAnim.from.row) - toDisplayRow(swapAnim.to.row);
@@ -704,6 +714,53 @@ export function ChessMatchBoard({
                       </div>
                     );
                   })}
+
+                  {/* Captured Victim Bonk-Launch (Capture & Shift mode) */}
+                  {swapAnim?.mechanic === 'capture' && swapAnim.capturedVictim && (
+                    <div
+                      key={`victim-${swapAnim.id}`}
+                      style={{
+                        transform: `translate3d(${toDisplayCol(swapAnim.capturedVictim.col) * 100}%, ${toDisplayRow(swapAnim.capturedVictim.row) * 100}%, 0)`,
+                      }}
+                      className="absolute top-0 left-0 w-[12.5%] h-[12.5%] flex items-center justify-center pointer-events-none z-40"
+                    >
+                      <svg
+                        viewBox="0 0 64 64"
+                        className="absolute inset-0 w-full h-full gm-impact-rays pointer-events-none"
+                        aria-hidden="true"
+                      >
+                        {Array.from({ length: 8 }, (_, rayIdx) => {
+                          const angle = (rayIdx / 8) * Math.PI * 2 + 0.25;
+                          const x1 = 32 + Math.cos(angle) * 12;
+                          const y1 = 32 + Math.sin(angle) * 12;
+                          const x2 = 32 + Math.cos(angle) * 28;
+                          const y2 = 32 + Math.sin(angle) * 28;
+                          return (
+                            <line
+                              key={rayIdx}
+                              x1={x1}
+                              y1={y1}
+                              x2={x2}
+                              y2={y2}
+                              stroke="#FFE880"
+                              strokeWidth="3"
+                              strokeLinecap="round"
+                            />
+                          );
+                        })}
+                      </svg>
+                      <div className="w-[86%] h-[86%] gm-victim-launch">
+                        <ChessPieceIcon
+                          type={swapAnim.capturedVictim.type}
+                          pieceStyle={pieceStyle}
+                          colorMode={colorMode}
+                          side={swapAnim.capturedVictim.color}
+                          quirkyEyes={quirkyEyes}
+                          mood="shocked"
+                        />
+                      </div>
+                    </div>
+                  )}
 
                   {/* Landing Dust Ring Puff (Quirky mode) */}
                   {pieceStyle === 'quirky' && swapAnim && swapAnim.phase === 'forward' && (

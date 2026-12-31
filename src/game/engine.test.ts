@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { BOARD_SIZE, getLegalSwapTargets } from './chessRules';
 import {
   allocatePieceId,
+  captureAndShiftBoard,
   collapseAndRefillBoard,
   computeMaterialAdvantage,
   findAllValidSwaps,
@@ -182,6 +183,105 @@ function place(
     (swapsForWhite[0].netPlayerMaterialDelta ?? 0) > 0,
     'Best hint for White should have positive material delta'
   );
+}
+
+// 7. allowSameType = true allows capturing same-type pieces (e.g. White Rook capturing Black Rook)
+{
+  const board = fillBoard('pawn', 'w');
+  place(board, 3, 2, 'rook', 'w');
+  place(board, 3, 5, 'rook', 'b');
+
+  const swapTargets = getLegalSwapTargets(board, { row: 3, col: 2 }, true, false);
+  const captureTargets = getLegalSwapTargets(board, { row: 3, col: 2 }, true, true);
+
+  assert.ok(!swapTargets.some((t) => t.row === 3 && t.col === 5));
+  assert.ok(captureTargets.some((t) => t.row === 3 && t.col === 5));
+}
+
+// 8. captureAndShiftBoard removes victim, shifts vacated column toward visual bottom, and handles refillTop
+{
+  // Cross-column capture (unflipped)
+  const board = makeEmptyBoard();
+  const attacker = place(board, 4, 1, 'rook', 'w');
+  const aboveVacated = place(board, 2, 1, 'knight', 'w');
+  place(board, 4, 5, 'queen', 'b'); // victim
+
+  const shiftedDet = captureAndShiftBoard(
+    board,
+    { row: 4, col: 1 },
+    { row: 4, col: 5 },
+    false,
+    false
+  );
+  assert.equal(shiftedDet[4][5]?.id, attacker.id, 'Attacker moves to target square');
+  assert.equal(shiftedDet[7][1]?.id, aboveVacated.id, 'Piece above vacated square drops to row 7');
+  assert.equal(shiftedDet[0][1], null, 'Visual top is null when refillTop = false');
+
+  const shiftedLive = captureAndShiftBoard(
+    board,
+    { row: 4, col: 1 },
+    { row: 4, col: 5 },
+    false,
+    true
+  );
+  assert.ok(shiftedLive[0][1] !== null, 'Visual top refills when refillTop = true');
+
+  // Same-column upward capture (unflipped): attacker drops 1 square with its own column
+  const sameColBoard = makeEmptyBoard();
+  const rook = place(sameColBoard, 5, 3, 'rook', 'w');
+  place(sameColBoard, 2, 3, 'pawn', 'b'); // victim above in same col
+  const sameColShifted = captureAndShiftBoard(
+    sameColBoard,
+    { row: 5, col: 3 },
+    { row: 2, col: 3 },
+    false,
+    false
+  );
+  assert.equal(sameColShifted[7][3]?.id, rook.id, 'Attacker in same col packs to bottom of vacated col');
+  assert.equal(sameColShifted[0][3], null);
+
+  // Flipped cross-column capture: visual bottom is row 0, visual top is row 7
+  const flippedBoard = makeEmptyBoard();
+  const fAttacker = place(flippedBoard, 3, 2, 'bishop', 'b');
+  const fBelow = place(flippedBoard, 6, 2, 'pawn', 'b');
+  place(flippedBoard, 4, 3, 'king', 'w');
+  const flippedDet = captureAndShiftBoard(
+    flippedBoard,
+    { row: 3, col: 2 },
+    { row: 4, col: 3 },
+    true,
+    false
+  );
+  assert.equal(flippedDet[4][3]?.id, fAttacker.id);
+  assert.equal(flippedDet[0][2]?.id, fBelow.id, 'Flipped mode packs toward row 0');
+  assert.equal(flippedDet[7][2], null, 'Flipped visual top (row 7) is null when refillTop = false');
+}
+
+// 9. findAllValidSwaps with moveMechanic: 'capture' discovers shift-formed matches & same-type color conversions
+{
+  const board = makeEmptyBoard();
+  const pattern: PieceType[] = ['rook', 'bishop', 'knight', 'king', 'pawn'];
+  for (let r = 0; r < BOARD_SIZE; r++) {
+    for (let c = 0; c < BOARD_SIZE; c++) {
+      place(board, r, c, pattern[(r * 2 + c) % pattern.length], (r + c) % 2 === 0 ? 'w' : 'b');
+    }
+  }
+  // White Rook at (4, 1) captures Black Rook at (4, 5) where (4, 4) and (4, 6) are White Rooks -> pure White Rook 3-match!
+  place(board, 4, 1, 'rook', 'w');
+  place(board, 4, 4, 'rook', 'w');
+  place(board, 4, 5, 'rook', 'b');
+  place(board, 4, 6, 'rook', 'w');
+
+  const swaps = findAllValidSwaps(board, {
+    twoColorMode: true,
+    preferredSide: 'w',
+    moveMechanic: 'capture',
+    flipped: false,
+  });
+  const foundSameTypeCapture = swaps.some(
+    (s) => s.from.row === 4 && s.from.col === 1 && s.to.row === 4 && s.to.col === 5
+  );
+  assert.ok(foundSameTypeCapture, 'Should find same-type Rook capture forming pure White 3-match');
 }
 
 console.log('All engine and chessRules unit tests passed!');

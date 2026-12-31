@@ -154,7 +154,8 @@ export function coordsEqual(a: Coord | null, b: Coord | null): boolean {
 export function getLegalSwapTargets(
   board: BoardGrid,
   from: Coord,
-  enforceColorDirection = false
+  enforceColorDirection = false,
+  allowSameType = false
 ): Coord[] {
   const piece = board[from.row]?.[from.col];
   if (!piece) return [];
@@ -164,7 +165,7 @@ export function getLegalSwapTargets(
     if (!inBounds(r, c)) return;
     const targetPiece = board[r][c];
     if (!targetPiece) return;
-    if (targetPiece.type === piece.type) return;
+    if (!allowSameType && targetPiece.type === piece.type) return;
     targets.push({ row: r, col: c });
   };
 
@@ -241,9 +242,10 @@ export function isLegalSwapTarget(
   board: BoardGrid,
   from: Coord,
   to: Coord,
-  enforceColorDirection = false
+  enforceColorDirection = false,
+  allowSameType = false
 ): boolean {
-  const targets = getLegalSwapTargets(board, from, enforceColorDirection);
+  const targets = getLegalSwapTargets(board, from, enforceColorDirection, allowSameType);
   return targets.some((t) => t.row === to.row && t.col === to.col);
 }
 

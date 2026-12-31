@@ -30,6 +30,8 @@ import {
   toAlgebraic,
 } from './game/chessRules';
 import {
+  applyCaptureOnly,
+  captureAndShiftBoard,
   collapseAndRefillBoard,
   computeMaterialAdvantage,
   createInitialBoard,
@@ -38,6 +40,7 @@ import {
   findMatches,
   reshuffleBoard,
   scoreMatchGroups,
+  shiftVacatedColumn,
   swapPiecesOnBoard,
 } from './game/engine';
 import { BOARD_THEME_ORDER, BOARD_THEMES, BoardThemeId } from './game/themes';
@@ -54,6 +57,7 @@ import {
   GameState,
   HighScoreRecord,
   MoveLogEntry,
+  MoveMechanic,
   PieceColor,
   PieceStyle,
   PieceType,
@@ -97,9 +101,14 @@ export default function App() {
   const [duelOutcome, setDuelOutcome] = useState<DuelOutcome>(null);
   const [flipped, setFlipped] = useState<boolean>(false);
 
-  const [board, setBoard] = useState<BoardGrid>(() =>
-    createInitialBoard(loadAppearancePrefs().colorMode === 'two-color')
-  );
+  const [board, setBoard] = useState<BoardGrid>(() => {
+    const initialPrefs = loadAppearancePrefs();
+    return createInitialBoard(
+      initialPrefs.colorMode === 'two-color',
+      initialPrefs.moveMechanic,
+      false
+    );
+  });
   const [captured, setCaptured] = useState<CapturedPiecesState>(EMPTY_CAPTURED);
   const [selected, setSelected] = useState<Coord | null>(null);
   const [hoveredCoord, setHoveredCoord] = useState<Coord | null>(null);
@@ -157,6 +166,7 @@ export default function App() {
   const duelSideRef = useRef(duelSide);
   const duelTargetRef = useRef(duelTarget);
   const capturedRef = useRef<CapturedPiecesState>(EMPTY_CAPTURED);
+  const moveMechanicRef = useRef<MoveMechanic>(prefs.moveMechanic);
 
   useEffect(() => {
     scoreRef.current = score;
@@ -188,6 +198,9 @@ export default function App() {
   useEffect(() => {
     capturedRef.current = captured;
   }, [captured]);
+  useEffect(() => {
+    moveMechanicRef.current = prefs.moveMechanic;
+  }, [prefs.moveMechanic]);
 
   const updatePrefs = useCallback((patch: Partial<AppearancePrefs>) => {
     setPrefs((prev) => {
@@ -262,8 +275,12 @@ export default function App() {
     (targetMode: GameMode) => {
       sessionIdRef.current += 1;
       const nextTwoColor = targetMode === 'duel' ? true : prefs.colorMode === 'two-color';
-      const freshBoard = createInitialBoard(nextTwoColor);
       const initialFlipped = targetMode === 'duel' ? duelSide === 'b' : false;
+      const freshBoard = createInitialBoard(
+        nextTwoColor,
+        prefs.moveMechanic,
+        initialFlipped
+      );
 
       setMode(targetMode);
       modeRef.current = targetMode;
@@ -304,7 +321,7 @@ export default function App() {
       setGameState('PLAYING');
       sound.playSelect();
     },
-    [prefs.colorMode, duelSide]
+    [prefs.colorMode, prefs.moveMechanic, duelSide]
   );
 
   // Blitz chess clock countdown
@@ -335,14 +352,20 @@ export default function App() {
 
   const legalTargets = useMemo(() => {
     if (!selected || isAnimating) return [];
-    return getLegalSwapTargets(board, selected, twoColorMode);
-  }, [board, selected, isAnimating, twoColorMode]);
+    return getLegalSwapTargets(
+      board,
+      selected,
+      twoColorMode,
+      prefs.moveMechanic === 'capture'
+    );
+  }, [board, selected, isAnimating, twoColorMode, prefs.moveMechanic]);
 
   const executeSwap = useCallback(
     async (from: Coord, to: Coord) => {
       if (isAnimating || gameStateRef.current !== 'PLAYING') return;
       const isTwoColor = twoColorRef.current;
-      if (!isLegalSwapTarget(board, from, to, isTwoColor)) return;
+      const mechanic = moveMechanicRef.current;
+      if (!isLegalSwapTarget(board, from, to, isTwoColor, mechanic === 'capture')) return;
 
       const session = sessionIdRef.current;
       const movingPiece = board[from.row][from.col];
@@ -353,42 +376,120 @@ export default function App() {
       setSelected(null);
       setHintSwap(null);
 
-      // Step 1: Animate swap with Quirky physics
-      const swappedBoard = swapPiecesOnBoard(board, from, to);
-      setSwapAnim({
-        id: swapAnimIdRef.current++,
-        from,
-        to,
-        fromType: movingPiece.type,
-        toType: targetPiece.type,
-        phase: 'forward',
-      });
-      setBoard(swappedBoard);
-      sound.playSwap();
-      await sleep(230);
-      if (sessionIdRef.current !== session) return;
+      let workingBoard: BoardGrid;
+      let matches: ReturnType<typeof findMatches>;
 
-      let workingBoard = swappedBoard;
-      let matches = findMatches(workingBoard, isTwoColor);
+      if (mechanic === 'capture') {
+        const deterministic = captureAndShiftBoard(
+          board,
+          from,
+          to,
+          flippedRef.current,
+          false
+        );
+        const preMatches = findMatches(deterministic, isTwoColor);
 
-      // Invalid swap — does not form a 3-in-a-row, bounce smoothly back with no move penalty
-      if (matches.length === 0) {
-        sound.playInvalidSwap();
+        if (preMatches.length === 0) {
+          // Brief bounce preview, no move spent
+          setSwapAnim({
+            id: swapAnimIdRef.current++,
+            from,
+            to,
+            fromType: movingPiece.type,
+            toType: targetPiece.type,
+            phase: 'forward',
+          });
+          setBoard(swapPiecesOnBoard(board, from, to));
+          sound.playSwap();
+          await sleep(180);
+          if (sessionIdRef.current !== session) return;
+
+          sound.playInvalidSwap();
+          setSwapAnim({
+            id: swapAnimIdRef.current++,
+            from: to,
+            to: from,
+            fromType: targetPiece.type,
+            toType: movingPiece.type,
+            phase: 'bounce',
+          });
+          setBoard(board);
+          flashBanner('Capture + shift must form 3 or more matching pieces — no move spent', 1800);
+          await sleep(220);
+          if (sessionIdRef.current !== session) return;
+          setSwapAnim(null);
+          setIsAnimating(false);
+          return;
+        }
+
+        // Beat 1: Capture impact & victim bonk-launch
+        const capturedBoard = applyCaptureOnly(board, from, to);
         setSwapAnim({
           id: swapAnimIdRef.current++,
-          from: to,
-          to: from,
-          fromType: targetPiece.type,
-          toType: movingPiece.type,
-          phase: 'bounce',
+          from,
+          to,
+          fromType: movingPiece.type,
+          toType: targetPiece.type,
+          phase: 'forward',
+          mechanic: 'capture',
+          capturedVictim: {
+            type: targetPiece.type,
+            color: targetPiece.color,
+            row: to.row,
+            col: to.col,
+          },
         });
-        setBoard(board);
-        flashBanner('Swap must form 3 or more matching pieces — no move spent', 1800);
+        setBoard(capturedBoard);
+        sound.playSwap();
+        await sleep(210);
+        if (sessionIdRef.current !== session) return;
+
+        // Beat 2: Gravity column shift into vacated square
+        workingBoard = shiftVacatedColumn(capturedBoard, from, flippedRef.current, true);
+        setSwapAnim(null);
+        setBoard(workingBoard);
+        await sleep(220);
+        if (sessionIdRef.current !== session) return;
+
+        matches = findMatches(workingBoard, isTwoColor);
+      } else {
+        // Step 1: Animate swap with Quirky physics
+        const swappedBoard = swapPiecesOnBoard(board, from, to);
+        setSwapAnim({
+          id: swapAnimIdRef.current++,
+          from,
+          to,
+          fromType: movingPiece.type,
+          toType: targetPiece.type,
+          phase: 'forward',
+        });
+        setBoard(swappedBoard);
+        sound.playSwap();
         await sleep(230);
         if (sessionIdRef.current !== session) return;
-        setSwapAnim(null);
-        setIsAnimating(false);
-        return;
+
+        workingBoard = swappedBoard;
+        matches = findMatches(workingBoard, isTwoColor);
+
+        // Invalid swap — does not form a 3-in-a-row, bounce smoothly back with no move penalty
+        if (matches.length === 0) {
+          sound.playInvalidSwap();
+          setSwapAnim({
+            id: swapAnimIdRef.current++,
+            from: to,
+            to: from,
+            fromType: targetPiece.type,
+            toType: movingPiece.type,
+            phase: 'bounce',
+          });
+          setBoard(board);
+          flashBanner('Swap must form 3 or more matching pieces — no move spent', 1800);
+          await sleep(230);
+          if (sessionIdRef.current !== session) return;
+          setSwapAnim(null);
+          setIsAnimating(false);
+          return;
+        }
       }
 
       setSwapAnim(null);
@@ -589,7 +690,8 @@ export default function App() {
       }
 
       // Append chess-notation entry to move log
-      const notation = `${PIECE_META[movingPiece.type].notation}${toAlgebraic(from)} ↔ ${toAlgebraic(to)}`;
+      const sep = mechanic === 'capture' ? '×' : '↔';
+      const notation = `${PIECE_META[movingPiece.type].notation}${toAlgebraic(from)} ${sep} ${toAlgebraic(to)}`;
       const detailParts: string[] = [];
       if (moveBestTier === 'promotion') detailParts.push('Promotion');
       else if (moveBestTier === 'checkmate') detailParts.push('Checkmate');
@@ -638,17 +740,24 @@ export default function App() {
         return;
       }
 
-      // Deadlock check: guarantee playable chess swaps exist
+      // Deadlock check: guarantee playable chess moves exist
       const availableSwaps = findAllValidSwaps(workingBoard, {
         twoColorMode: isTwoColor,
         preferredSide: modeRef.current === 'duel' ? duelSideRef.current : null,
+        moveMechanic: mechanic,
+        flipped: flippedRef.current,
       });
       if (availableSwaps.length === 0) {
-        flashBanner('No legal matching swaps left — reshuffling board', 2500);
+        flashBanner('No legal matching moves left — reshuffling board', 2500);
         sound.playReshuffle();
         await sleep(360);
         if (sessionIdRef.current !== session) return;
-        const fresh = reshuffleBoard(workingBoard, isTwoColor);
+        const fresh = reshuffleBoard(
+          workingBoard,
+          isTwoColor,
+          mechanic,
+          flippedRef.current
+        );
         setBoard(fresh);
         await sleep(260);
         if (sessionIdRef.current !== session) return;
@@ -678,7 +787,16 @@ export default function App() {
         return;
       }
 
-      if (selected && isLegalSwapTarget(board, selected, coord, twoColorMode)) {
+      if (
+        selected &&
+        isLegalSwapTarget(
+          board,
+          selected,
+          coord,
+          twoColorMode,
+          prefs.moveMechanic === 'capture'
+        )
+      ) {
         void executeSwap(selected, coord);
         return;
       }
@@ -703,13 +821,13 @@ export default function App() {
         }
       }
     },
-    [board, selected, isAnimating, gameState, twoColorMode, executeSwap, flashBanner]
+    [board, selected, isAnimating, gameState, twoColorMode, prefs.moveMechanic, executeSwap, flashBanner]
   );
 
   const handleDirectSwap = useCallback(
     (from: Coord, to: Coord) => {
       if (isAnimating || gameState !== 'PLAYING') return;
-      if (isLegalSwapTarget(board, from, to, twoColorMode)) {
+      if (isLegalSwapTarget(board, from, to, twoColorMode, prefs.moveMechanic === 'capture')) {
         void executeSwap(from, to);
       } else {
         sound.playInvalidSwap();
@@ -719,7 +837,7 @@ export default function App() {
         }
       }
     },
-    [board, isAnimating, gameState, twoColorMode, executeSwap, flashBanner]
+    [board, isAnimating, gameState, twoColorMode, prefs.moveMechanic, executeSwap, flashBanner]
   );
 
   const handleRequestHint = useCallback(() => {
@@ -727,23 +845,26 @@ export default function App() {
     const swaps = findAllValidSwaps(board, {
       twoColorMode,
       preferredSide: mode === 'duel' ? duelSide : null,
+      moveMechanic: prefs.moveMechanic,
+      flipped,
     });
     if (swaps.length > 0) {
       setHintSwap(swaps[0]);
       setSelected(null);
       setInspectedPieceOverride(swaps[0].pieceType);
       sound.playSelect();
+      const sep = prefs.moveMechanic === 'capture' ? '×' : '↔';
       flashBanner(
-        `Hint: ${PIECE_META[swaps[0].pieceType].name} ${toAlgebraic(swaps[0].from)} ↔ ${toAlgebraic(swaps[0].to)}`,
+        `Hint: ${PIECE_META[swaps[0].pieceType].name} ${toAlgebraic(swaps[0].from)} ${sep} ${toAlgebraic(swaps[0].to)}`,
         2600
       );
     } else {
-      const fresh = reshuffleBoard(board, twoColorMode);
+      const fresh = reshuffleBoard(board, twoColorMode, prefs.moveMechanic, flipped);
       setBoard(fresh);
       sound.playReshuffle();
       flashBanner('Board reshuffled for new tactical lines', 2200);
     }
-  }, [board, isAnimating, gameState, twoColorMode, mode, duelSide, flashBanner]);
+  }, [board, isAnimating, gameState, twoColorMode, mode, duelSide, prefs.moveMechanic, flipped, flashBanner]);
 
   const handleManualReshuffle = useCallback(() => {
     if (isAnimating || gameState !== 'PLAYING') return;
@@ -751,14 +872,14 @@ export default function App() {
 
     setSelected(null);
     setHintSwap(null);
-    const fresh = reshuffleBoard(board, twoColorMode);
+    const fresh = reshuffleBoard(board, twoColorMode, prefs.moveMechanic, flipped);
     setBoard(fresh);
     if (mode !== 'zen') {
       setShufflesLeft((prev) => Math.max(0, prev - 1));
     }
     sound.playReshuffle();
     flashBanner('Board reshuffled', 1600);
-  }, [board, isAnimating, gameState, mode, shufflesLeft, twoColorMode, flashBanner]);
+  }, [board, isAnimating, gameState, mode, shufflesLeft, twoColorMode, prefs.moveMechanic, flipped, flashBanner]);
 
   const handleFlipBoard = useCallback(() => {
     if (isAnimating) return;
@@ -953,9 +1074,11 @@ export default function App() {
                       </span>
                     ) : (
                       <span>
-                        {twoColorMode
-                          ? 'Match any 3+ by type · Pure-color matches capture pieces'
-                          : 'Select or drag any chess piece to swap along its legal movement pattern'}
+                        {prefs.moveMechanic === 'capture'
+                          ? 'Capture any piece & shift the vacated file to form a Match-3'
+                          : twoColorMode
+                            ? 'Match any 3+ by type · Pure-color matches capture pieces'
+                            : 'Select or drag any chess piece to swap along its legal movement pattern'}
                       </span>
                     )}
                   </span>
@@ -980,6 +1103,7 @@ export default function App() {
                     pieceStyle={prefs.pieceStyle}
                     quirkyEyes={prefs.quirkyEyes}
                     colorMode={effectiveColorMode}
+                    moveMechanic={prefs.moveMechanic}
                     flipped={flipped}
                     captured={twoColorMode ? captured : undefined}
                     duelSide={mode === 'duel' ? duelSide : null}
@@ -1220,6 +1344,34 @@ export default function App() {
                       {twoColorMode ? '2-Color' : '6-Color'}
                     </button>
                   )}
+
+                  <div className="inline-flex rounded-md bg-[#11151B] p-0.5 border border-white/10">
+                    {(
+                      [
+                        { id: 'swap', label: 'Swap' },
+                        { id: 'capture', label: 'Capture' },
+                      ] as { id: MoveMechanic; label: string }[]
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        disabled={isAnimating}
+                        onClick={() => updatePrefs({ moveMechanic: m.id })}
+                        title={
+                          m.id === 'capture'
+                            ? 'Capture & Shift: capture any piece and drop the vacated column'
+                            : 'Classic Swap: swap two pieces along a legal chess move'
+                        }
+                        className={`px-2 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-45 ${
+                          prefs.moveMechanic === m.id
+                            ? 'bg-[#D99B26] text-[#11151B] font-semibold'
+                            : 'text-[#CFCAC0] hover:text-white'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
 
                   <button
                     type="button"
