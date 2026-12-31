@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Lightbulb, Pause, RotateCcw, Shuffle, Volume2, VolumeX } from 'lucide-react';
+import {
+  ArrowUpDown,
+  Eye,
+  EyeOff,
+  Lightbulb,
+  Pause,
+  RotateCcw,
+  Shuffle,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import { ChessMatchBoard } from './components/ChessMatchBoard';
 import { ChessPieceIcon } from './components/ChessPieceIcon';
 import {
@@ -21,6 +31,7 @@ import {
 } from './game/chessRules';
 import {
   collapseAndRefillBoard,
+  computeMaterialAdvantage,
   createInitialBoard,
   expandMatchedCells,
   findAllValidSwaps,
@@ -29,21 +40,33 @@ import {
   scoreMatchGroups,
   swapPiecesOnBoard,
 } from './game/engine';
+import { BOARD_THEME_ORDER, BOARD_THEMES, BoardThemeId } from './game/themes';
 import {
+  AppearancePrefs,
   BoardGrid,
+  CapturedPiecesState,
+  ColorMode,
   Coord,
+  DuelOutcome,
+  DuelTargetMargin,
   FloatingCallout,
   GameMode,
   GameState,
   HighScoreRecord,
   MoveLogEntry,
+  PieceColor,
+  PieceStyle,
   PieceType,
+  SwapAnimState,
   ValidSwap,
 } from './game/types';
 import { sound } from './utils/sound';
 import {
+  loadAppearancePrefs,
   loadHighScores,
   loadMutedPreference,
+  saveAppearancePrefs,
+  saveDuelOutcome,
   saveGameResult,
   saveMutedPreference,
   updateLiveHighScore,
@@ -51,6 +74,8 @@ import {
 
 const CLASSIC_START_MOVES = 25;
 const BLITZ_START_SECONDS = 90;
+
+const EMPTY_CAPTURED: CapturedPiecesState = { byWhite: [], byBlack: [] };
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
@@ -66,13 +91,23 @@ function formatClock(totalSeconds: number): string {
 export default function App() {
   const [gameState, setGameState] = useState<GameState>('TITLE_MENU');
   const [mode, setMode] = useState<GameMode>('classic');
-  const [board, setBoard] = useState<BoardGrid>(() => createInitialBoard());
+  const [prefs, setPrefs] = useState<AppearancePrefs>(() => loadAppearancePrefs());
+  const [duelSide, setDuelSide] = useState<PieceColor>('w');
+  const [duelTarget, setDuelTarget] = useState<DuelTargetMargin>(6);
+  const [duelOutcome, setDuelOutcome] = useState<DuelOutcome>(null);
+  const [flipped, setFlipped] = useState<boolean>(false);
+
+  const [board, setBoard] = useState<BoardGrid>(() =>
+    createInitialBoard(loadAppearancePrefs().colorMode === 'two-color')
+  );
+  const [captured, setCaptured] = useState<CapturedPiecesState>(EMPTY_CAPTURED);
   const [selected, setSelected] = useState<Coord | null>(null);
   const [hoveredCoord, setHoveredCoord] = useState<Coord | null>(null);
   const [inspectedPieceOverride, setInspectedPieceOverride] = useState<PieceType>('queen');
 
   const [score, setScore] = useState(0);
   const [movesLeft, setMovesLeft] = useState(CLASSIC_START_MOVES);
+  const [movesMade, setMovesMade] = useState(0);
   const [timeLeft, setTimeLeft] = useState(BLITZ_START_SECONDS);
   const [shufflesLeft, setShufflesLeft] = useState(2);
   const [activeCascade, setActiveCascade] = useState(0);
@@ -82,7 +117,11 @@ export default function App() {
   const [isNewBest, setIsNewBest] = useState(false);
 
   const [isAnimating, setIsAnimating] = useState(false);
+  const [swapAnim, setSwapAnim] = useState<SwapAnimState | null>(null);
   const [clearingKeys, setClearingKeys] = useState<Set<string>>(() => new Set());
+  const [celebrationKeys, setCelebrationKeys] = useState<Set<string>>(() => new Set());
+  const [boardShake, setBoardShake] = useState(false);
+  const [confettiAnchor, setConfettiAnchor] = useState<Coord | null>(null);
   const [lastSwap, setLastSwap] = useState<{ from: Coord; to: Coord } | null>(null);
   const [hintSwap, setHintSwap] = useState<ValidSwap | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
@@ -98,35 +137,65 @@ export default function App() {
     return pref;
   });
 
+  // Effective color mode: Material Duel always uses 2-color Light & Dark
+  const effectiveColorMode: ColorMode = mode === 'duel' ? 'two-color' : prefs.colorMode;
+  const twoColorMode = effectiveColorMode === 'two-color';
+  const boardTheme = BOARD_THEMES[prefs.boardTheme];
+
   // Cancellation token & latest state refs for safe async animation loops
   const sessionIdRef = useRef(0);
   const calloutIdRef = useRef(1);
   const logIdRef = useRef(1);
+  const swapAnimIdRef = useRef(1);
   const scoreRef = useRef(0);
   const maxComboRef = useRef(0);
   const movesLeftRef = useRef(CLASSIC_START_MOVES);
   const modeRef = useRef<GameMode>(mode);
   const gameStateRef = useRef<GameState>(gameState);
+  const flippedRef = useRef(flipped);
+  const twoColorRef = useRef(twoColorMode);
+  const duelSideRef = useRef(duelSide);
+  const duelTargetRef = useRef(duelTarget);
+  const capturedRef = useRef<CapturedPiecesState>(EMPTY_CAPTURED);
 
   useEffect(() => {
     scoreRef.current = score;
   }, [score]);
-
   useEffect(() => {
     maxComboRef.current = maxCombo;
   }, [maxCombo]);
-
   useEffect(() => {
     movesLeftRef.current = movesLeft;
   }, [movesLeft]);
-
   useEffect(() => {
     modeRef.current = mode;
   }, [mode]);
-
   useEffect(() => {
     gameStateRef.current = gameState;
   }, [gameState]);
+  useEffect(() => {
+    flippedRef.current = flipped;
+  }, [flipped]);
+  useEffect(() => {
+    twoColorRef.current = twoColorMode;
+  }, [twoColorMode]);
+  useEffect(() => {
+    duelSideRef.current = duelSide;
+  }, [duelSide]);
+  useEffect(() => {
+    duelTargetRef.current = duelTarget;
+  }, [duelTarget]);
+  useEffect(() => {
+    capturedRef.current = captured;
+  }, [captured]);
+
+  const updatePrefs = useCallback((patch: Partial<AppearancePrefs>) => {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveAppearancePrefs(next);
+      return next;
+    });
+  }, []);
 
   const spawnCallout = useCallback(
     (
@@ -152,53 +221,91 @@ export default function App() {
     }, durationMs);
   }, []);
 
+  const triggerBoardShake = useCallback(() => {
+    setBoardShake(true);
+    window.setTimeout(() => setBoardShake(false), 260);
+  }, []);
+
+  const triggerConfetti = useCallback((anchor: Coord) => {
+    setConfettiAnchor(anchor);
+    window.setTimeout(() => setConfettiAnchor(null), 700);
+  }, []);
+
   const finishGame = useCallback(
-    (finalScore: number, finalMaxCombo: number, activeMode: GameMode) => {
+    (
+      finalScore: number,
+      finalMaxCombo: number,
+      activeMode: GameMode,
+      outcome: DuelOutcome = null
+    ) => {
       const priorBest = loadHighScores()[activeMode];
-      const updated = saveGameResult(activeMode, finalScore, finalMaxCombo);
+      const updated =
+        activeMode === 'duel' && outcome
+          ? saveDuelOutcome(outcome, finalScore, finalMaxCombo)
+          : saveGameResult(activeMode, finalScore, finalMaxCombo);
       setHighScores(updated);
       setIsNewBest(finalScore > priorBest && finalScore > 0);
+      setDuelOutcome(outcome);
       setGameState('GAME_OVER');
       setSelected(null);
       setHintSwap(null);
-      sound.playGameOver();
+      if (outcome === 'victory') {
+        sound.playVictory();
+      } else {
+        sound.playGameOver();
+      }
     },
     []
   );
 
-  const startNewGame = useCallback((targetMode: GameMode) => {
-    sessionIdRef.current += 1;
-    const freshBoard = createInitialBoard();
+  const startNewGame = useCallback(
+    (targetMode: GameMode) => {
+      sessionIdRef.current += 1;
+      const nextTwoColor = targetMode === 'duel' ? true : prefs.colorMode === 'two-color';
+      const freshBoard = createInitialBoard(nextTwoColor);
+      const initialFlipped = targetMode === 'duel' ? duelSide === 'b' : false;
 
-    setMode(targetMode);
-    modeRef.current = targetMode;
-    setBoard(freshBoard);
-    setSelected(null);
-    setHoveredCoord(null);
-    setScore(0);
-    scoreRef.current = 0;
-    setMovesLeft(CLASSIC_START_MOVES);
-    movesLeftRef.current = CLASSIC_START_MOVES;
-    setTimeLeft(BLITZ_START_SECONDS);
-    setShufflesLeft(targetMode === 'zen' ? 99 : 2);
-    setActiveCascade(0);
-    setMaxCombo(0);
-    maxComboRef.current = 0;
-    setMatchesCleared(0);
-    setPromotionsCount(0);
-    setIsNewBest(false);
-    setIsAnimating(false);
-    setClearingKeys(new Set());
-    setLastSwap(null);
-    setHintSwap(null);
-    setStatusBanner(null);
-    setFloatingCallouts([]);
-    setMoveLog([]);
-    setShowGuide(false);
-    setShowScores(false);
-    setGameState('PLAYING');
-    sound.playSelect();
-  }, []);
+      setMode(targetMode);
+      modeRef.current = targetMode;
+      setFlipped(initialFlipped);
+      flippedRef.current = initialFlipped;
+      setBoard(freshBoard);
+      setCaptured(EMPTY_CAPTURED);
+      capturedRef.current = EMPTY_CAPTURED;
+      setDuelOutcome(null);
+      setSelected(null);
+      setHoveredCoord(null);
+      setScore(0);
+      scoreRef.current = 0;
+      setMovesLeft(CLASSIC_START_MOVES);
+      movesLeftRef.current = CLASSIC_START_MOVES;
+      setMovesMade(0);
+      setTimeLeft(BLITZ_START_SECONDS);
+      setShufflesLeft(targetMode === 'zen' ? 99 : targetMode === 'duel' ? 3 : 2);
+      setActiveCascade(0);
+      setMaxCombo(0);
+      maxComboRef.current = 0;
+      setMatchesCleared(0);
+      setPromotionsCount(0);
+      setIsNewBest(false);
+      setIsAnimating(false);
+      setSwapAnim(null);
+      setClearingKeys(new Set());
+      setCelebrationKeys(new Set());
+      setBoardShake(false);
+      setConfettiAnchor(null);
+      setLastSwap(null);
+      setHintSwap(null);
+      setStatusBanner(null);
+      setFloatingCallouts([]);
+      setMoveLog([]);
+      setShowGuide(false);
+      setShowScores(false);
+      setGameState('PLAYING');
+      sound.playSelect();
+    },
+    [prefs.colorMode, duelSide]
+  );
 
   // Blitz chess clock countdown
   useEffect(() => {
@@ -228,45 +335,66 @@ export default function App() {
 
   const legalTargets = useMemo(() => {
     if (!selected || isAnimating) return [];
-    return getLegalSwapTargets(board, selected);
-  }, [board, selected, isAnimating]);
+    return getLegalSwapTargets(board, selected, twoColorMode);
+  }, [board, selected, isAnimating, twoColorMode]);
 
   const executeSwap = useCallback(
     async (from: Coord, to: Coord) => {
       if (isAnimating || gameStateRef.current !== 'PLAYING') return;
-      if (!isLegalSwapTarget(board, from, to)) return;
+      const isTwoColor = twoColorRef.current;
+      if (!isLegalSwapTarget(board, from, to, isTwoColor)) return;
 
       const session = sessionIdRef.current;
       const movingPiece = board[from.row][from.col];
-      if (!movingPiece) return;
+      const targetPiece = board[to.row][to.col];
+      if (!movingPiece || !targetPiece) return;
 
       setIsAnimating(true);
       setSelected(null);
       setHintSwap(null);
 
-      // Step 1: Animate swap
+      // Step 1: Animate swap with Quirky physics
       const swappedBoard = swapPiecesOnBoard(board, from, to);
+      setSwapAnim({
+        id: swapAnimIdRef.current++,
+        from,
+        to,
+        fromType: movingPiece.type,
+        toType: targetPiece.type,
+        phase: 'forward',
+      });
       setBoard(swappedBoard);
       sound.playSwap();
-      await sleep(220);
+      await sleep(230);
       if (sessionIdRef.current !== session) return;
 
       let workingBoard = swappedBoard;
-      let matches = findMatches(workingBoard);
+      let matches = findMatches(workingBoard, isTwoColor);
 
       // Invalid swap — does not form a 3-in-a-row, bounce smoothly back with no move penalty
       if (matches.length === 0) {
         sound.playInvalidSwap();
+        setSwapAnim({
+          id: swapAnimIdRef.current++,
+          from: to,
+          to: from,
+          fromType: targetPiece.type,
+          toType: movingPiece.type,
+          phase: 'bounce',
+        });
         setBoard(board);
         flashBanner('Swap must form 3 or more matching pieces — no move spent', 1800);
-        await sleep(220);
+        await sleep(230);
         if (sessionIdRef.current !== session) return;
+        setSwapAnim(null);
         setIsAnimating(false);
         return;
       }
 
-      // Valid match swap!
+      setSwapAnim(null);
       setLastSwap({ from, to });
+      setMovesMade((prev) => prev + 1);
+
       let remainingMoves = movesLeftRef.current;
       if (modeRef.current === 'classic') {
         remainingMoves = Math.max(0, remainingMoves - 1);
@@ -278,6 +406,12 @@ export default function App() {
       let totalMovePoints = 0;
       let moveBestTier: 'standard' | 'check' | 'checkmate' | 'promotion' = 'standard';
       let totalGroupsInMove = 0;
+      let workingCaptured: CapturedPiecesState = {
+        byWhite: [...capturedRef.current.byWhite],
+        byBlack: [...capturedRef.current.byBlack],
+      };
+      const moveCaptureNotes: string[] = [];
+      let lastCapturedBy: PieceColor | null = null;
 
       while (matches.length > 0) {
         cascadeDepth += 1;
@@ -290,14 +424,18 @@ export default function App() {
         }
 
         const clearedKeys = expandMatchedCells(matches);
-        const { points, bonusMoves, bonusSeconds, bestTier, promotionCols } = scoreMatchGroups(
-          matches,
-          clearedKeys.size,
-          cascadeDepth
-        );
+        const {
+          points,
+          bonusMoves,
+          bonusSeconds,
+          bestTier,
+          promotions,
+          capturedByWhite,
+          capturedByBlack,
+        } = scoreMatchGroups(matches, clearedKeys.size, cascadeDepth);
 
         totalMovePoints += points;
-        if (promotionCols.length > 0) {
+        if (promotions.length > 0) {
           moveBestTier = 'promotion';
         } else if (bestTier === 'checkmate' && moveBestTier !== 'promotion') {
           moveBestTier = 'checkmate';
@@ -305,7 +443,6 @@ export default function App() {
           moveBestTier = 'check';
         }
 
-        // Update score & bonuses
         const nextScore = scoreRef.current + points;
         scoreRef.current = nextScore;
         setScore(nextScore);
@@ -321,21 +458,75 @@ export default function App() {
           setTimeLeft((prev) => prev + bonusSeconds);
         }
 
-        if (promotionCols.length > 0) {
-          setPromotionsCount((prev) => prev + promotionCols.length);
+        // Apply pure-color captures in 2-color mode
+        const hasCaptures =
+          isTwoColor && (capturedByWhite.length > 0 || capturedByBlack.length > 0);
+        if (hasCaptures) {
+          workingCaptured = {
+            byWhite: [...workingCaptured.byWhite, ...capturedByWhite],
+            byBlack: [...workingCaptured.byBlack, ...capturedByBlack],
+          };
+          capturedRef.current = workingCaptured;
+          setCaptured(workingCaptured);
+
+          for (const capType of capturedByWhite) {
+            const val = PIECE_META[capType].materialValue;
+            moveCaptureNotes.push(`W captures ${PIECE_META[capType].name} (+${val})`);
+            lastCapturedBy = 'w';
+          }
+          for (const capType of capturedByBlack) {
+            const val = PIECE_META[capType].materialValue;
+            moveCaptureNotes.push(`B captures ${PIECE_META[capType].name} (+${val})`);
+            lastCapturedBy = 'b';
+          }
+
+          const favorable =
+            modeRef.current === 'duel'
+              ? duelSideRef.current === 'w'
+                ? capturedByWhite.length >= capturedByBlack.length
+                : capturedByBlack.length >= capturedByWhite.length
+              : true;
+          sound.playCapture(favorable);
+        }
+
+        if (promotions.length > 0) {
+          setPromotionsCount((prev) => prev + promotions.length);
           sound.playPromotion();
         } else {
           sound.playMatch(cascadeDepth, bestTier);
         }
 
-        // Floating tactical callout at primary match anchor
+        // Quirky Checkmate / Promotion flair
         const leadGroup = matches[0];
+        if (bestTier === 'checkmate') {
+          triggerBoardShake();
+          triggerConfetti(leadGroup.anchor);
+        } else if (bestTier === 'check' || hasCaptures) {
+          triggerBoardShake();
+        }
+
+        // Floating tactical callout at primary match anchor
         let subtext: string | undefined;
         let accent: FloatingCallout['accent'] = cascadeDepth >= 2 ? 'gold' : 'ivory';
 
-        if (promotionCols.length > 0) {
-          subtext = 'Rank 8 Promotion · Queen +1';
+        if (promotions.length > 0) {
+          subtext = 'Promotion · Queen +1';
           accent = 'gold';
+        } else if (hasCaptures) {
+          if (capturedByWhite.length > 0 && capturedByBlack.length === 0) {
+            const cap = capturedByWhite[0];
+            subtext = `White captures Black ${PIECE_META[cap].name} (+${PIECE_META[cap].materialValue})`;
+            accent =
+              modeRef.current === 'duel' && duelSideRef.current === 'b' ? 'crimson' : 'emerald';
+          } else if (capturedByBlack.length > 0 && capturedByWhite.length === 0) {
+            const cap = capturedByBlack[0];
+            subtext = `Black captures White ${PIECE_META[cap].name} (+${PIECE_META[cap].materialValue})`;
+            accent =
+              modeRef.current === 'duel' && duelSideRef.current === 'w' ? 'crimson' : 'emerald';
+          } else {
+            subtext = 'Dual Color Capture!';
+            accent = 'gold';
+          }
         } else if (bestTier === 'checkmate') {
           subtext =
             modeRef.current === 'classic'
@@ -367,17 +558,34 @@ export default function App() {
 
         // Animate matched pieces clearing
         setClearingKeys(clearedKeys);
-        await sleep(240);
+        await sleep(250);
         if (sessionIdRef.current !== session) return;
 
-        // Collapse surviving pieces & refill from top
+        // Collapse surviving pieces & refill from visual top
         setClearingKeys(new Set());
-        workingBoard = collapseAndRefillBoard(workingBoard, clearedKeys, promotionCols);
+        workingBoard = collapseAndRefillBoard(
+          workingBoard,
+          clearedKeys,
+          promotions,
+          flippedRef.current
+        );
         setBoard(workingBoard);
+
+        if (promotions.length > 0) {
+          const celKeys = new Set<string>();
+          for (let r = 0; r < workingBoard.length; r++) {
+            for (let c = 0; c < workingBoard[r].length; c++) {
+              if (workingBoard[r][c]?.isPromoted) celKeys.add(`${r},${c}`);
+            }
+          }
+          setCelebrationKeys(celKeys);
+          window.setTimeout(() => setCelebrationKeys(new Set()), 850);
+        }
+
         await sleep(255);
         if (sessionIdRef.current !== session) return;
 
-        matches = findMatches(workingBoard);
+        matches = findMatches(workingBoard, isTwoColor);
       }
 
       // Append chess-notation entry to move log
@@ -396,13 +604,32 @@ export default function App() {
           detail: detailParts.join(' · '),
           points: totalMovePoints,
           tier: moveBestTier,
+          captureDetail: moveCaptureNotes[0],
+          capturedBy: lastCapturedBy,
         },
         ...prev.slice(0, 7),
       ]);
 
-      // Persist live personal best in localStorage
       setHighScores(updateLiveHighScore(modeRef.current, scoreRef.current, maxComboRef.current));
       setActiveCascade(0);
+
+      // Evaluate Material Duel win/loss condition
+      if (modeRef.current === 'duel') {
+        const netAdv = computeMaterialAdvantage(workingCaptured);
+        const playerAdv = duelSideRef.current === 'w' ? netAdv : -netAdv;
+        const margin = duelTargetRef.current;
+
+        if (playerAdv >= margin) {
+          setIsAnimating(false);
+          finishGame(scoreRef.current, maxComboRef.current, 'duel', 'victory');
+          return;
+        }
+        if (playerAdv <= -margin) {
+          setIsAnimating(false);
+          finishGame(scoreRef.current, maxComboRef.current, 'duel', 'defeat');
+          return;
+        }
+      }
 
       // Check end-of-game for Classic mode
       if (modeRef.current === 'classic' && remainingMoves <= 0) {
@@ -412,13 +639,16 @@ export default function App() {
       }
 
       // Deadlock check: guarantee playable chess swaps exist
-      const availableSwaps = findAllValidSwaps(workingBoard);
+      const availableSwaps = findAllValidSwaps(workingBoard, {
+        twoColorMode: isTwoColor,
+        preferredSide: modeRef.current === 'duel' ? duelSideRef.current : null,
+      });
       if (availableSwaps.length === 0) {
         flashBanner('No legal matching swaps left — reshuffling board', 2500);
         sound.playReshuffle();
         await sleep(360);
         if (sessionIdRef.current !== session) return;
-        const fresh = reshuffleBoard(workingBoard);
+        const fresh = reshuffleBoard(workingBoard, isTwoColor);
         setBoard(fresh);
         await sleep(260);
         if (sessionIdRef.current !== session) return;
@@ -426,7 +656,15 @@ export default function App() {
 
       setIsAnimating(false);
     },
-    [board, isAnimating, flashBanner, spawnCallout, finishGame]
+    [
+      board,
+      isAnimating,
+      flashBanner,
+      spawnCallout,
+      finishGame,
+      triggerBoardShake,
+      triggerConfetti,
+    ]
   );
 
   const handleSquareClick = useCallback(
@@ -435,36 +673,43 @@ export default function App() {
       const clickedPiece = board[coord.row][coord.col];
       if (!clickedPiece) return;
 
-      // Deselect if clicking the currently selected square
       if (coordsEqual(selected, coord)) {
         setSelected(null);
         return;
       }
 
-      // Attempt swap if target is a legal chess destination for the selected piece
-      if (selected && isLegalSwapTarget(board, selected, coord)) {
+      if (selected && isLegalSwapTarget(board, selected, coord, twoColorMode)) {
         void executeSwap(selected, coord);
         return;
       }
 
-      // Otherwise select the clicked piece
       setSelected(coord);
       setInspectedPieceOverride(clickedPiece.type);
       setHintSwap(null);
       sound.playSelect();
 
-      // Friendly note if a Rank 8 Pawn is selected
-      if (clickedPiece.type === 'pawn' && coord.row === 0) {
-        flashBanner('Rank 8 Pawn cannot advance further — swap another piece into it or match to promote', 2600);
+      if (clickedPiece.type === 'pawn') {
+        const isBlack = twoColorMode && clickedPiece.color === 'b';
+        if (!isBlack && coord.row === 0) {
+          flashBanner(
+            'White Pawn at Rank 8 — swap another piece into it or match to promote!',
+            2600
+          );
+        } else if (isBlack && coord.row === 7) {
+          flashBanner(
+            'Black Pawn at Rank 1 — swap another piece into it or match to promote!',
+            2600
+          );
+        }
       }
     },
-    [board, selected, isAnimating, gameState, executeSwap, flashBanner]
+    [board, selected, isAnimating, gameState, twoColorMode, executeSwap, flashBanner]
   );
 
   const handleDirectSwap = useCallback(
     (from: Coord, to: Coord) => {
       if (isAnimating || gameState !== 'PLAYING') return;
-      if (isLegalSwapTarget(board, from, to)) {
+      if (isLegalSwapTarget(board, from, to, twoColorMode)) {
         void executeSwap(from, to);
       } else {
         sound.playInvalidSwap();
@@ -474,12 +719,15 @@ export default function App() {
         }
       }
     },
-    [board, isAnimating, gameState, executeSwap, flashBanner]
+    [board, isAnimating, gameState, twoColorMode, executeSwap, flashBanner]
   );
 
   const handleRequestHint = useCallback(() => {
     if (isAnimating || gameState !== 'PLAYING') return;
-    const swaps = findAllValidSwaps(board);
+    const swaps = findAllValidSwaps(board, {
+      twoColorMode,
+      preferredSide: mode === 'duel' ? duelSide : null,
+    });
     if (swaps.length > 0) {
       setHintSwap(swaps[0]);
       setSelected(null);
@@ -490,12 +738,12 @@ export default function App() {
         2600
       );
     } else {
-      const fresh = reshuffleBoard(board);
+      const fresh = reshuffleBoard(board, twoColorMode);
       setBoard(fresh);
       sound.playReshuffle();
       flashBanner('Board reshuffled for new tactical lines', 2200);
     }
-  }, [board, isAnimating, gameState, flashBanner]);
+  }, [board, isAnimating, gameState, twoColorMode, mode, duelSide, flashBanner]);
 
   const handleManualReshuffle = useCallback(() => {
     if (isAnimating || gameState !== 'PLAYING') return;
@@ -503,14 +751,36 @@ export default function App() {
 
     setSelected(null);
     setHintSwap(null);
-    const fresh = reshuffleBoard(board);
+    const fresh = reshuffleBoard(board, twoColorMode);
     setBoard(fresh);
     if (mode !== 'zen') {
       setShufflesLeft((prev) => Math.max(0, prev - 1));
     }
     sound.playReshuffle();
     flashBanner('Board reshuffled', 1600);
-  }, [board, isAnimating, gameState, mode, shufflesLeft, flashBanner]);
+  }, [board, isAnimating, gameState, mode, shufflesLeft, twoColorMode, flashBanner]);
+
+  const handleFlipBoard = useCallback(() => {
+    if (isAnimating) return;
+    setFlipped((prev) => {
+      const next = !prev;
+      flippedRef.current = next;
+      return next;
+    });
+    sound.playSelect();
+  }, [isAnimating]);
+
+  const handleToggleColorMode = useCallback(() => {
+    if (mode === 'duel' || isAnimating) return;
+    const nextColorMode: ColorMode = prefs.colorMode === 'two-color' ? 'six-color' : 'two-color';
+    updatePrefs({ colorMode: nextColorMode });
+    flashBanner(
+      nextColorMode === 'two-color'
+        ? '2-Color Mode: Pawns move by color & pure matches capture pieces'
+        : '6-Color Gemstone Mode active',
+      2400
+    );
+  }, [mode, isAnimating, prefs.colorMode, updatePrefs, flashBanner]);
 
   const handleToggleMute = useCallback(() => {
     setMuted((prev) => {
@@ -540,6 +810,8 @@ export default function App() {
         }
       } else if ((e.key === 'h' || e.key === 'H') && gameState === 'PLAYING' && !showGuide && !showScores) {
         handleRequestHint();
+      } else if ((e.key === 'f' || e.key === 'F') && gameState === 'PLAYING' && !showGuide && !showScores) {
+        handleFlipBoard();
       } else if (e.key === 'm' || e.key === 'M') {
         handleToggleMute();
       }
@@ -547,29 +819,41 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [gameState, selected, showGuide, showScores, handleRequestHint, handleToggleMute]);
+  }, [
+    gameState,
+    selected,
+    showGuide,
+    showScores,
+    handleRequestHint,
+    handleFlipBoard,
+    handleToggleMute,
+  ]);
 
   // Determine which piece to display in the live Tactical Inspector
-  const inspectedPieceType: PieceType = useMemo(() => {
+  const inspectedPiece = useMemo(() => {
     if (selected && board[selected.row]?.[selected.col]) {
-      return board[selected.row][selected.col]!.type;
+      return board[selected.row][selected.col]!;
     }
     if (hoveredCoord && board[hoveredCoord.row]?.[hoveredCoord.col]) {
-      return board[hoveredCoord.row][hoveredCoord.col]!.type;
+      return board[hoveredCoord.row][hoveredCoord.col]!;
     }
-    return inspectedPieceOverride;
-  }, [selected, hoveredCoord, board, inspectedPieceOverride]);
+    return null;
+  }, [selected, hoveredCoord, board]);
 
+  const inspectedPieceType: PieceType = inspectedPiece?.type ?? inspectedPieceOverride;
+  const inspectedPieceSide: PieceColor = inspectedPiece?.color ?? 'w';
   const inspectedMeta = PIECE_META[inspectedPieceType];
   const rankInfo = getRankForScore(score);
   const currentBest = Math.max(highScores[mode], score);
+
+  const netAdvantage = computeMaterialAdvantage(captured);
+  const playerMaterialLead = duelSide === 'w' ? netAdvantage : -netAdvantage;
 
   return (
     <div className="min-h-screen flex flex-col bg-[#11151B] text-[#F1ECE2]">
       {/* Strict 3-Zone Top Navigation Bar */}
       <header className="w-full border-b border-white/8 bg-[#13171F]">
         <div className="mx-auto max-w-[1280px] px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-8">
-          {/* Zone 1: Single-line Brand Wordmark */}
           <button
             type="button"
             onClick={() => {
@@ -582,7 +866,6 @@ export default function App() {
             Gambit Match
           </button>
 
-          {/* Zone 2: Clean Single-Line Text Navigation Links */}
           <nav className="hidden sm:flex items-center gap-6 text-sm font-medium text-[#B6B0A6]">
             <button
               type="button"
@@ -618,7 +901,6 @@ export default function App() {
             </button>
           </nav>
 
-          {/* Zone 3: Single Primary Action */}
           <div className="shrink-0">
             <button
               type="button"
@@ -636,7 +918,13 @@ export default function App() {
         <TitleScreen
           selectedMode={mode}
           highScores={highScores}
+          prefs={prefs}
+          duelSide={duelSide}
+          duelTarget={duelTarget}
           onSelectMode={setMode}
+          onUpdatePrefs={updatePrefs}
+          onSelectDuelSide={setDuelSide}
+          onSelectDuelTarget={setDuelTarget}
           onStartGame={startNewGame}
           onOpenGuide={() => setShowGuide(true)}
         />
@@ -647,7 +935,7 @@ export default function App() {
             <div className="lg:col-span-7 xl:col-span-7 flex flex-col items-center">
               <div className="w-full max-w-[min(600px,calc(100vh-148px))]">
                 {/* Compact Board Context Line */}
-                <div className="mb-2.5 flex items-center justify-between gap-4 text-xs text-[#B6B0A6] min-h-[20px]">
+                <div className="mb-2 flex items-center justify-between gap-4 text-xs text-[#B6B0A6] min-h-[20px]">
                   <span className="truncate">
                     {statusBanner ? (
                       <span className="text-[#F0C15A] font-medium">{statusBanner}</span>
@@ -655,6 +943,9 @@ export default function App() {
                       <span>
                         Selected{' '}
                         <strong className="text-[#F6F1E7] font-semibold">
+                          {twoColorMode
+                            ? `${board[selected.row][selected.col]!.color === 'w' ? 'White' : 'Black'} `
+                            : ''}
                           {PIECE_META[board[selected.row][selected.col]!.type].name} at{' '}
                           {toAlgebraic(selected)}
                         </strong>{' '}
@@ -662,7 +953,9 @@ export default function App() {
                       </span>
                     ) : (
                       <span>
-                        Select or drag any chess piece to swap along its legal movement pattern
+                        {twoColorMode
+                          ? 'Match any 3+ by type · Pure-color matches capture pieces'
+                          : 'Select or drag any chess piece to swap along its legal movement pattern'}
                       </span>
                     )}
                   </span>
@@ -674,14 +967,32 @@ export default function App() {
                   )}
                 </div>
 
-                <div className={gameState === 'PAUSED' ? 'opacity-15 blur-sm pointer-events-none transition-opacity' : 'transition-opacity'}>
+                <div
+                  className={
+                    gameState === 'PAUSED'
+                      ? 'opacity-15 blur-sm pointer-events-none transition-opacity'
+                      : 'transition-opacity'
+                  }
+                >
                   <ChessMatchBoard
                     board={board}
+                    boardTheme={boardTheme}
+                    pieceStyle={prefs.pieceStyle}
+                    quirkyEyes={prefs.quirkyEyes}
+                    colorMode={effectiveColorMode}
+                    flipped={flipped}
+                    captured={twoColorMode ? captured : undefined}
+                    duelSide={mode === 'duel' ? duelSide : null}
+                    duelTarget={mode === 'duel' ? duelTarget : undefined}
                     selected={selected}
                     legalTargets={legalTargets}
                     hintSwap={hintSwap}
                     lastSwap={lastSwap}
+                    swapAnim={swapAnim}
                     clearingKeys={clearingKeys}
+                    celebrationKeys={celebrationKeys}
+                    boardShake={boardShake}
+                    confettiAnchor={confettiAnchor}
                     floatingCallouts={floatingCallouts}
                     isAnimating={isAnimating}
                     onSquareClick={handleSquareClick}
@@ -692,12 +1003,16 @@ export default function App() {
               </div>
             </div>
 
-            {/* Right Tactical HUD Sidebar (Single-Elevation Surface) */}
-            <aside className="lg:col-span-5 xl:col-span-5 w-full max-w-[460px] mx-auto lg:mx-0 rounded-xl bg-[#161A22] border border-[#282E3A] p-5 flex flex-col gap-5">
+            {/* Right Tactical HUD Sidebar */}
+            <aside className="lg:col-span-5 xl:col-span-5 w-full max-w-[460px] mx-auto lg:mx-0 rounded-xl bg-[#161A22] border border-[#282E3A] p-5 flex flex-col gap-4">
               {/* Primary Match Metrics */}
               <div>
                 <div className="flex items-baseline justify-between gap-2 text-xs text-[#A39D94]">
-                  <span className="capitalize">{mode} Match · {rankInfo.title}</span>
+                  <span className="capitalize">
+                    {mode === 'duel'
+                      ? `Material Duel · ${duelSide === 'w' ? 'White' : 'Black'} (±${duelTarget})`
+                      : `${mode} Match · ${rankInfo.title}`}
+                  </span>
                   <span className="font-mono tabular-nums">
                     Best {currentBest.toLocaleString()}
                   </span>
@@ -717,27 +1032,64 @@ export default function App() {
                         ? 'Moves Left'
                         : mode === 'blitz'
                           ? 'Clock'
-                          : 'Format'}
+                          : mode === 'duel'
+                            ? 'Material Lead'
+                            : 'Format'}
                     </div>
                     <div
                       className={`mt-0.5 font-mono tabular-nums text-3xl font-semibold tracking-tight ${
-                        (mode === 'classic' && movesLeft <= 5) ||
-                        (mode === 'blitz' && timeLeft <= 15)
-                          ? 'text-[#FB7185]'
-                          : 'text-[#F0C15A]'
+                        mode === 'duel'
+                          ? playerMaterialLead > 0
+                            ? 'text-[#6EE7B7]'
+                            : playerMaterialLead < 0
+                              ? 'text-[#FB7185]'
+                              : 'text-[#F0C15A]'
+                          : (mode === 'classic' && movesLeft <= 5) ||
+                              (mode === 'blitz' && timeLeft <= 15)
+                            ? 'text-[#FB7185]'
+                            : 'text-[#F0C15A]'
                       }`}
                     >
                       {mode === 'classic'
                         ? movesLeft
                         : mode === 'blitz'
                           ? formatClock(timeLeft)
-                          : 'Endless'}
+                          : mode === 'duel'
+                            ? playerMaterialLead > 0
+                              ? `+${playerMaterialLead}`
+                              : `${playerMaterialLead}`
+                            : 'Endless'}
                     </div>
                   </div>
                 </div>
 
-                {/* Progress bar toward next Chess Rank or Blitz Clock */}
-                {mode === 'blitz' ? (
+                {/* Progress / Tug-of-war bar */}
+                {mode === 'duel' ? (
+                  <div className="mt-3">
+                    <div className="flex items-center justify-between text-[11px] text-[#9C978E] font-mono tabular-nums mb-1.5">
+                      <span className="text-[#FB7185]">-{duelTarget} Loss</span>
+                      <span>Moves: {movesMade}</span>
+                      <span className="text-[#6EE7B7]">+{duelTarget} Win</span>
+                    </div>
+                    <div className="relative h-2 w-full rounded-full bg-[#242B36] overflow-hidden">
+                      <div className="absolute inset-y-0 left-1/2 w-px bg-white/30 z-10" />
+                      {playerMaterialLead !== 0 && (
+                        <div
+                          className={`absolute inset-y-0 transition-all duration-300 ${
+                            playerMaterialLead > 0 ? 'bg-[#34D399]' : 'bg-[#FB7185]'
+                          }`}
+                          style={{
+                            left:
+                              playerMaterialLead > 0
+                                ? '50%'
+                                : `${Math.max(0, 50 - (Math.abs(playerMaterialLead) / duelTarget) * 50)}%`,
+                            width: `${Math.min(50, (Math.abs(playerMaterialLead) / duelTarget) * 50)}%`,
+                          }}
+                        />
+                      )}
+                    </div>
+                  </div>
+                ) : mode === 'blitz' ? (
                   <div className="mt-3 h-1.5 w-full rounded-full bg-[#242B36] overflow-hidden">
                     <div
                       className={`h-full transition-all duration-300 ${
@@ -777,12 +1129,116 @@ export default function App() {
                 )}
               </div>
 
-              {/* Divider */}
+              <div className="h-px bg-white/8" />
+
+              {/* Compact Appearance & Board Controls */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-[#9C978E]">Theme &amp; Style</span>
+                  <div className="flex items-center gap-1.5">
+                    {BOARD_THEME_ORDER.map((id: BoardThemeId) => {
+                      const t = BOARD_THEMES[id];
+                      const active = prefs.boardTheme === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          title={t.name}
+                          aria-label={`${t.name} board theme`}
+                          onClick={() => updatePrefs({ boardTheme: id })}
+                          className={`w-5 h-5 rounded overflow-hidden border grid grid-cols-2 grid-rows-2 cursor-pointer ${
+                            active
+                              ? 'ring-2 ring-[#F0C15A] border-white/70'
+                              : 'border-white/15 opacity-75 hover:opacity-100'
+                          }`}
+                        >
+                          <span style={{ backgroundColor: t.lightSquare }} />
+                          <span style={{ backgroundColor: t.darkSquare }} />
+                          <span style={{ backgroundColor: t.darkSquare }} />
+                          <span style={{ backgroundColor: t.lightSquare }} />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="inline-flex rounded-md bg-[#11151B] p-0.5 border border-white/10">
+                    {(
+                      [
+                        { id: 'quirky', label: 'Quirky' },
+                        { id: 'staunton', label: 'Staunton' },
+                      ] as { id: PieceStyle; label: string }[]
+                    ).map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => updatePrefs({ pieceStyle: s.id })}
+                        className={`px-2 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                          prefs.pieceStyle === s.id
+                            ? 'bg-[#D99B26] text-[#11151B] font-semibold'
+                            : 'text-[#CFCAC0] hover:text-white'
+                        }`}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {prefs.pieceStyle === 'quirky' && (
+                    <button
+                      type="button"
+                      onClick={() => updatePrefs({ quirkyEyes: !prefs.quirkyEyes })}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium transition-colors cursor-pointer ${
+                        prefs.quirkyEyes
+                          ? 'bg-[#1F2531] border-[#3B4457] text-[#F1ECE2]'
+                          : 'bg-[#141820] border-white/10 text-[#8E8980]'
+                      }`}
+                      title="Toggle expressive googly eyes"
+                    >
+                      {prefs.quirkyEyes ? (
+                        <Eye className="w-3 h-3 text-[#F0C15A]" />
+                      ) : (
+                        <EyeOff className="w-3 h-3" />
+                      )}
+                      <span>Eyes</span>
+                    </button>
+                  )}
+
+                  {mode !== 'duel' && (
+                    <button
+                      type="button"
+                      onClick={handleToggleColorMode}
+                      disabled={isAnimating}
+                      className={`px-2 py-1 rounded-md border text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-45 ${
+                        twoColorMode
+                          ? 'bg-[#221D18] border-[#D99B26] text-[#F0C15A]'
+                          : 'bg-[#1F2531] border-[#313949] text-[#CFCAC0]'
+                      }`}
+                      title="Toggle 2-Color Light & Dark mode"
+                    >
+                      {twoColorMode ? '2-Color' : '6-Color'}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleFlipBoard}
+                    disabled={isAnimating}
+                    className="ml-auto inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#1F2531] hover:bg-[#283040] border border-[#313949] text-[11px] font-medium text-[#F1ECE2] transition-colors cursor-pointer disabled:opacity-45"
+                    title="Flip Board (F)"
+                  >
+                    <ArrowUpDown className="w-3 h-3 text-[#C9B99F]" />
+                    <span>Flip (F)</span>
+                  </button>
+                </div>
+              </div>
+
               <div className="h-px bg-white/8" />
 
               {/* Live Interactive Piece Movement Inspector */}
               <div>
-                <div className="flex items-center justify-between gap-2 mb-3">
+                <div className="flex items-center justify-between gap-2 mb-2.5">
                   <span className="text-xs font-medium text-[#C9B99F]">
                     Piece Movement Inspector
                   </span>
@@ -805,7 +1261,13 @@ export default function App() {
                               : 'hover:bg-white/6 opacity-70 hover:opacity-100'
                           }`}
                         >
-                          <ChessPieceIcon type={type} />
+                          <ChessPieceIcon
+                            type={type}
+                            pieceStyle={prefs.pieceStyle}
+                            colorMode={effectiveColorMode}
+                            side={inspectedPieceSide}
+                            quirkyEyes={prefs.quirkyEyes}
+                          />
                         </button>
                       );
                     })}
@@ -813,14 +1275,29 @@ export default function App() {
                 </div>
 
                 <div className="flex items-start gap-4">
-                  <MovementPreviewGrid type={inspectedPieceType} size="sm" />
+                  <MovementPreviewGrid
+                    type={inspectedPieceType}
+                    size="sm"
+                    pieceStyle={prefs.pieceStyle}
+                    colorMode={effectiveColorMode}
+                    side={inspectedPieceSide}
+                    quirkyEyes={prefs.quirkyEyes}
+                    boardTheme={boardTheme}
+                    flipped={flipped}
+                  />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-semibold text-[#F6F1E7]">
-                        {inspectedMeta.name}
+                        {twoColorMode
+                          ? `${inspectedPieceSide === 'w' ? 'White' : 'Black'} ${inspectedMeta.name}`
+                          : inspectedMeta.name}
                       </span>
                       <span className="text-xs text-[#8E8980]">·</span>
-                      <span className="text-xs text-[#B6B0A6]">{inspectedMeta.colorName}</span>
+                      <span className="text-xs text-[#B6B0A6]">
+                        {twoColorMode
+                          ? `${inspectedMeta.materialValue} pt${inspectedMeta.materialValue === 1 ? '' : 's'}`
+                          : inspectedMeta.colorName}
+                      </span>
                     </div>
                     <p className="mt-1 text-xs text-[#B6B0A6] leading-relaxed">
                       {inspectedMeta.movementDetail}
@@ -829,7 +1306,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Divider */}
               <div className="h-px bg-white/8" />
 
               {/* Tactical Action Controls */}
@@ -838,7 +1314,7 @@ export default function App() {
                   type="button"
                   onClick={handleRequestHint}
                   disabled={isAnimating}
-                  className="flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg bg-[#1F2531] hover:bg-[#283040] disabled:opacity-45 border border-[#313949] text-xs font-medium text-[#F1ECE2] transition-colors cursor-pointer whitespace-nowrap"
+                  className="flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg bg-[#1F2531] hover:bg-[#283040] disabled:opacity-45 border border-[#313949] text-xs font-medium text-[#F1ECE2] transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <Lightbulb className="w-3.5 h-3.5 text-[#F0C15A]" />
                   <span>Hint (H)</span>
@@ -848,7 +1324,7 @@ export default function App() {
                   type="button"
                   onClick={handleManualReshuffle}
                   disabled={isAnimating || (mode !== 'zen' && shufflesLeft <= 0)}
-                  className="flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg bg-[#1F2531] hover:bg-[#283040] disabled:opacity-40 border border-[#313949] text-xs font-medium text-[#F1ECE2] transition-colors cursor-pointer whitespace-nowrap"
+                  className="flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg bg-[#1F2531] hover:bg-[#283040] disabled:opacity-40 border border-[#313949] text-xs font-medium text-[#F1ECE2] transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <Shuffle className="w-3.5 h-3.5 text-[#C9B99F]" />
                   <span>
@@ -859,7 +1335,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setGameState(gameState === 'PAUSED' ? 'PLAYING' : 'PAUSED')}
-                  className="flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg bg-[#1B202A] hover:bg-[#242B38] border border-[#2B3240] text-xs font-medium text-[#CFCAC0] transition-colors cursor-pointer whitespace-nowrap"
+                  className="flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg bg-[#1B202A] hover:bg-[#242B38] border border-[#2B3240] text-xs font-medium text-[#CFCAC0] transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <Pause className="w-3.5 h-3.5" />
                   <span>Pause</span>
@@ -868,7 +1344,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleToggleMute}
-                  className="flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg bg-[#1B202A] hover:bg-[#242B38] border border-[#2B3240] text-xs font-medium text-[#CFCAC0] transition-colors cursor-pointer whitespace-nowrap"
+                  className="flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg bg-[#1B202A] hover:bg-[#242B38] border border-[#2B3240] text-xs font-medium text-[#CFCAC0] transition-colors cursor-pointer whitespace-nowrap"
                 >
                   {muted ? (
                     <>
@@ -884,11 +1360,10 @@ export default function App() {
                 </button>
               </div>
 
-              {/* Divider */}
               <div className="h-px bg-white/8" />
 
               {/* Recent Match Notation Log */}
-              <div className="flex-1 min-h-[126px]">
+              <div className="flex-1 min-h-[112px]">
                 <div className="flex items-center justify-between text-xs text-[#9C978E] mb-2">
                   <span>Move Notation</span>
                   <button
@@ -916,7 +1391,9 @@ export default function App() {
                           <span className="font-mono tabular-nums font-medium text-[#F1ECE2] shrink-0">
                             {entry.notation}
                           </span>
-                          <span className="text-[#8E8980] truncate">{entry.detail}</span>
+                          <span className="text-[#8E8980] truncate">
+                            {entry.captureDetail ? entry.captureDetail : entry.detail}
+                          </span>
                         </div>
                         <span
                           className={`font-mono tabular-nums font-medium shrink-0 ${
@@ -940,7 +1417,15 @@ export default function App() {
       )}
 
       {/* Modals */}
-      {showGuide && <PieceGuideModal onClose={() => setShowGuide(false)} />}
+      {showGuide && (
+        <PieceGuideModal
+          pieceStyle={prefs.pieceStyle}
+          colorMode={effectiveColorMode}
+          quirkyEyes={prefs.quirkyEyes}
+          boardTheme={boardTheme}
+          onClose={() => setShowGuide(false)}
+        />
+      )}
       {showScores && <HighScoresModal records={highScores} onClose={() => setShowScores(false)} />}
 
       {gameState === 'PAUSED' && (
@@ -965,6 +1450,13 @@ export default function App() {
           maxCombo={maxCombo}
           matchesCleared={matchesCleared}
           promotions={promotionsCount}
+          duelOutcome={duelOutcome}
+          duelSide={duelSide}
+          duelTarget={duelTarget}
+          captured={captured}
+          movesMade={movesMade}
+          pieceStyle={prefs.pieceStyle}
+          quirkyEyes={prefs.quirkyEyes}
           onPlayAgain={() => startNewGame(mode)}
           onReturnTitle={() => {
             sessionIdRef.current += 1;

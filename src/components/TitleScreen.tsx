@@ -1,13 +1,28 @@
 import { useState } from 'react';
 import { PIECE_META, PIECE_ORDER } from '../game/chessRules';
-import { GameMode, HighScoreRecord } from '../game/types';
+import { BOARD_THEME_ORDER, BOARD_THEMES, BoardThemeId } from '../game/themes';
+import {
+  AppearancePrefs,
+  ColorMode,
+  DuelTargetMargin,
+  GameMode,
+  HighScoreRecord,
+  PieceColor,
+  PieceStyle,
+} from '../game/types';
 import { ChessPieceIcon } from './ChessPieceIcon';
 import { MovementPreviewGrid } from './MovementPreviewGrid';
 
 interface TitleScreenProps {
   selectedMode: GameMode;
   highScores: HighScoreRecord;
+  prefs: AppearancePrefs;
+  duelSide: PieceColor;
+  duelTarget: DuelTargetMargin;
   onSelectMode: (mode: GameMode) => void;
+  onUpdatePrefs: (patch: Partial<AppearancePrefs>) => void;
+  onSelectDuelSide: (side: PieceColor) => void;
+  onSelectDuelTarget: (margin: DuelTargetMargin) => void;
   onStartGame: (mode: GameMode) => void;
   onOpenGuide: () => void;
 }
@@ -36,6 +51,12 @@ const MODE_OPTIONS: {
     rule: 'Endless',
     summary: 'No move cap or timer. Explore long-range chess combinations freely.',
   },
+  {
+    id: 'duel',
+    name: 'Material Duel',
+    rule: '±4 / ±6 / ±8',
+    summary: '2-color battle. Pure-color matches capture enemy pieces—win by material lead.',
+  },
 ];
 
 const HERO_IMAGE_PATH = '/src/assets/images/chess_parlor_hero_1798690234590.jpg';
@@ -43,19 +64,28 @@ const HERO_IMAGE_PATH = '/src/assets/images/chess_parlor_hero_1798690234590.jpg'
 export function TitleScreen({
   selectedMode,
   highScores,
+  prefs,
+  duelSide,
+  duelTarget,
   onSelectMode,
+  onUpdatePrefs,
+  onSelectDuelSide,
+  onSelectDuelTarget,
   onStartGame,
   onOpenGuide,
 }: TitleScreenProps) {
   const [imgFailed, setImgFailed] = useState(false);
+  const boardTheme = BOARD_THEMES[prefs.boardTheme];
+  const effectiveColorMode: ColorMode =
+    selectedMode === 'duel' ? 'two-color' : prefs.colorMode;
 
   return (
     <main className="mx-auto w-full max-w-[1200px] px-4 sm:px-6 lg:px-8 py-8 lg:py-10">
       {/* Primary Split Hero */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
         {/* Left Editorial Column */}
-        <div className="lg:col-span-6 flex flex-col justify-between gap-7">
-          <div className="space-y-4">
+        <div className="lg:col-span-6 flex flex-col justify-between gap-6">
+          <div className="space-y-3.5">
             <p className="text-xs font-medium text-[#C9B99F]">
               8×8 Chessboard · Authentic Piece Movement · Match-3 Tactics
             </p>
@@ -63,16 +93,16 @@ export function TitleScreen({
               Every swap obeys the laws of chess.
             </h1>
             <p className="text-[15px] sm:text-base text-[#B6B0A6] leading-relaxed max-w-[54ch]">
-              Slide Queens across full diagonals, leap Knights in L-shaped arcs, and line up three
-              or more identical Staunton pieces. Match four for Check bonus moves, or five for a
-              Checkmate Royal Blast.
+              Slide Queens across full diagonals, leap Knights in L-shaped flips, and line up
+              three or more matching pieces. Play 6-color gems or 2-color Light &amp; Dark with
+              true pawn directions and material captures.
             </p>
           </div>
 
-          {/* Mode Selector */}
+          {/* Mode Selector (2x2 Grid) */}
           <div className="space-y-3">
             <div className="text-xs font-medium text-[#A39D94]">Choose Match Format</div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {MODE_OPTIONS.map((mode) => {
                 const active = selectedMode === mode.id;
                 const best = highScores[mode.id];
@@ -93,13 +123,152 @@ export function TitleScreen({
                         {mode.rule}
                       </span>
                     </div>
-                    <p className="mt-1.5 text-xs text-[#9C978E] leading-snug">{mode.summary}</p>
-                    <div className="mt-2.5 pt-2 border-t border-white/8 text-[11px] text-[#9C978E] font-mono tabular-nums">
-                      Best {best.toLocaleString()}
+                    <p className="mt-1 text-xs text-[#9C978E] leading-snug">{mode.summary}</p>
+                    <div className="mt-2 pt-1.5 border-t border-white/8 text-[11px] text-[#9C978E] font-mono tabular-nums flex items-center justify-between">
+                      <span>Best {best.toLocaleString()}</span>
+                      {mode.id === 'duel' && (
+                        <span>
+                          {highScores.duelWins}W – {highScores.duelLosses}L
+                        </span>
+                      )}
                     </div>
                   </button>
                 );
               })}
+            </div>
+          </div>
+
+          {/* Mode-Specific Options */}
+          {selectedMode === 'duel' ? (
+            <div className="rounded-lg bg-[#161A22] border border-[#2A303B] p-3.5 flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="text-[11px] font-medium text-[#A39D94]">Play As</div>
+                <div className="inline-flex rounded-md bg-[#11151B] p-0.5 border border-white/10">
+                  {(['w', 'b'] as PieceColor[]).map((side) => (
+                    <button
+                      key={side}
+                      type="button"
+                      onClick={() => onSelectDuelSide(side)}
+                      className={`px-3 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+                        duelSide === side
+                          ? 'bg-[#D99B26] text-[#11151B] font-semibold'
+                          : 'text-[#CFCAC0] hover:text-white'
+                      }`}
+                    >
+                      {side === 'w' ? 'White' : 'Black'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <div className="text-[11px] font-medium text-[#A39D94]">Win / Lose Margin</div>
+                <div className="inline-flex rounded-md bg-[#11151B] p-0.5 border border-white/10">
+                  {([4, 6, 8] as DuelTargetMargin[]).map((margin) => (
+                    <button
+                      key={margin}
+                      type="button"
+                      onClick={() => onSelectDuelTarget(margin)}
+                      className={`px-3 py-1 rounded text-xs font-mono tabular-nums transition-colors cursor-pointer ${
+                        duelTarget === margin
+                          ? 'bg-[#D99B26] text-[#11151B] font-semibold'
+                          : 'text-[#CFCAC0] hover:text-white'
+                      }`}
+                    >
+                      ±{margin}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-lg bg-[#161A22] border border-[#2A303B] p-3 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-medium text-[#F1ECE2]">Piece Colors</div>
+                <div className="text-[11px] text-[#9C978E]">
+                  {prefs.colorMode === 'two-color'
+                    ? '2-Color Light & Dark · True pawn direction & captures'
+                    : '6-Color Gemstone · Classic Match-3 readability'}
+                </div>
+              </div>
+              <div className="inline-flex rounded-md bg-[#11151B] p-0.5 border border-white/10">
+                {(
+                  [
+                    { id: 'six-color', label: '6-Color' },
+                    { id: 'two-color', label: '2-Color' },
+                  ] as { id: ColorMode; label: string }[]
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onUpdatePrefs({ colorMode: opt.id })}
+                    className={`px-3 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+                      prefs.colorMode === opt.id
+                        ? 'bg-[#D99B26] text-[#11151B] font-semibold'
+                        : 'text-[#CFCAC0] hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Style & Board Theme Row */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[#161A22] border border-[#2A303B] px-3.5 py-2.5">
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-[#A39D94]">Board</span>
+              <div className="flex items-center gap-1.5">
+                {BOARD_THEME_ORDER.map((id: BoardThemeId) => {
+                  const t = BOARD_THEMES[id];
+                  const active = prefs.boardTheme === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      title={t.name}
+                      aria-label={`${t.name} board theme`}
+                      onClick={() => onUpdatePrefs({ boardTheme: id })}
+                      className={`w-6 h-6 rounded-md overflow-hidden border transition-transform cursor-pointer grid grid-cols-2 grid-rows-2 ${
+                        active
+                          ? 'ring-2 ring-[#F0C15A] scale-105 border-white/60'
+                          : 'border-white/15 opacity-80 hover:opacity-100'
+                      }`}
+                    >
+                      <span style={{ backgroundColor: t.lightSquare }} />
+                      <span style={{ backgroundColor: t.darkSquare }} />
+                      <span style={{ backgroundColor: t.darkSquare }} />
+                      <span style={{ backgroundColor: t.lightSquare }} />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-[#A39D94]">Pieces</span>
+              <div className="inline-flex rounded-md bg-[#11151B] p-0.5 border border-white/10">
+                {(
+                  [
+                    { id: 'quirky', label: 'Quirky' },
+                    { id: 'staunton', label: 'Staunton' },
+                  ] as { id: PieceStyle; label: string }[]
+                ).map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => onUpdatePrefs({ pieceStyle: s.id })}
+                    className={`px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+                      prefs.pieceStyle === s.id
+                        ? 'bg-[#D99B26] text-[#11151B] font-semibold'
+                        : 'text-[#CFCAC0] hover:text-white'
+                    }`}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -128,7 +297,7 @@ export function TitleScreen({
             {!imgFailed ? (
               <img
                 src={HERO_IMAGE_PATH}
-                alt="Luxury walnut and alabaster chessboard with gemstone-tinted Staunton chess pieces"
+                alt="Luxury walnut and alabaster chessboard with Staunton chess pieces"
                 referrerPolicy="no-referrer"
                 onError={() => setImgFailed(true)}
                 className="w-full h-full object-cover"
@@ -137,13 +306,33 @@ export function TitleScreen({
               <div className="w-full h-full flex flex-col items-center justify-center gap-4 bg-gradient-to-br from-[#231B15] via-[#191E26] to-[#11151B] p-8">
                 <div className="flex items-center gap-3">
                   <div className="w-14 h-14">
-                    <ChessPieceIcon type="queen" />
+                    <ChessPieceIcon
+                      type="queen"
+                      pieceStyle={prefs.pieceStyle}
+                      colorMode={effectiveColorMode}
+                      side="w"
+                      quirkyEyes={prefs.quirkyEyes}
+                      mood="cool"
+                    />
                   </div>
                   <div className="w-14 h-14">
-                    <ChessPieceIcon type="king" />
+                    <ChessPieceIcon
+                      type="king"
+                      pieceStyle={prefs.pieceStyle}
+                      colorMode={effectiveColorMode}
+                      side="b"
+                      quirkyEyes={prefs.quirkyEyes}
+                      mood="excited"
+                    />
                   </div>
                   <div className="w-14 h-14">
-                    <ChessPieceIcon type="knight" />
+                    <ChessPieceIcon
+                      type="knight"
+                      pieceStyle={prefs.pieceStyle}
+                      colorMode={effectiveColorMode}
+                      side="w"
+                      quirkyEyes={prefs.quirkyEyes}
+                    />
                   </div>
                 </div>
                 <p className="text-sm text-[#B6B0A6]">Tournament 8×8 Match-3 Chessboard</p>
@@ -158,7 +347,7 @@ export function TitleScreen({
                 <span className="font-mono tabular-nums text-[#F0C15A]">
                   {highScores.gamesPlayed > 0
                     ? `${highScores.gamesPlayed} games · ${highScores.bestCombo}× best cascade`
-                    : 'Rank 8 Pawns promote to Queens'}
+                    : 'Rank 8 / Rank 1 Pawns promote to Queens'}
                 </span>
               </div>
             </div>
@@ -176,19 +365,32 @@ export function TitleScreen({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {PIECE_ORDER.map((type) => {
+          {PIECE_ORDER.map((type, idx) => {
             const meta = PIECE_META[type];
+            const previewSide: PieceColor = idx % 2 === 0 ? 'w' : 'b';
             return (
               <div
                 key={type}
                 className="flex items-center gap-4 rounded-lg bg-[#171B22] border border-[#262C36] p-4"
               >
-                <MovementPreviewGrid type={type} size="sm" />
+                <MovementPreviewGrid
+                  type={type}
+                  size="sm"
+                  pieceStyle={prefs.pieceStyle}
+                  colorMode={effectiveColorMode}
+                  side={previewSide}
+                  quirkyEyes={prefs.quirkyEyes}
+                  boardTheme={boardTheme}
+                />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span className="text-sm font-semibold text-[#F6F1E7]">{meta.name}</span>
                     <span className="text-xs text-[#8E8980]">·</span>
-                    <span className="text-xs text-[#B6B0A6]">{meta.colorName}</span>
+                    <span className="text-xs text-[#B6B0A6]">
+                      {effectiveColorMode === 'two-color'
+                        ? `${meta.materialValue} pt${meta.materialValue === 1 ? '' : 's'}`
+                        : meta.colorName}
+                    </span>
                   </div>
                   <p className="mt-1 text-xs text-[#A39D94] leading-relaxed">
                     {meta.movementSummary}

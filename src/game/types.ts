@@ -1,6 +1,20 @@
+import type { BoardThemeId } from './themes';
+
 export type PieceType = 'queen' | 'rook' | 'bishop' | 'knight' | 'king' | 'pawn';
 
-export type GameMode = 'classic' | 'blitz' | 'zen';
+export type PieceColor = 'w' | 'b';
+
+export type PieceStyle = 'quirky' | 'staunton';
+
+export type ColorMode = 'six-color' | 'two-color';
+
+export type PieceMood = 'normal' | 'excited' | 'shocked' | 'dizzy' | 'cool' | 'confused';
+
+export type GameMode = 'classic' | 'blitz' | 'zen' | 'duel';
+
+export type DuelTargetMargin = 4 | 6 | 8;
+
+export type DuelOutcome = 'victory' | 'defeat' | null;
 
 export type GameState = 'TITLE_MENU' | 'PLAYING' | 'PAUSED' | 'GAME_OVER';
 
@@ -12,6 +26,7 @@ export interface Coord {
 export interface BoardPiece {
   id: number;
   type: PieceType;
+  color: PieceColor;
   row: number;
   col: number;
   isNew?: boolean;
@@ -28,7 +43,15 @@ export interface MatchGroup {
   cells: Coord[];
   tier: MatchTier;
   anchor: Coord;
-  hasRank8Pawn: boolean;
+  hasPromotionPawn: boolean;
+  promotionColor: PieceColor | null;
+  /** Non-null only in 2-color mode when every matched piece shares the same color. */
+  pureColor: PieceColor | null;
+}
+
+export interface CapturedPiecesState {
+  byWhite: PieceType[];
+  byBlack: PieceType[];
 }
 
 export interface ValidSwap {
@@ -37,6 +60,7 @@ export interface ValidSwap {
   pieceType: PieceType;
   estimatedScore: number;
   bestTier: MatchTier;
+  netPlayerMaterialDelta?: number;
 }
 
 export interface MoveLogEntry {
@@ -45,6 +69,8 @@ export interface MoveLogEntry {
   detail: string;
   points: number;
   tier: MatchTier | 'promotion';
+  captureDetail?: string;
+  capturedBy?: PieceColor | null;
 }
 
 export interface FloatingCallout {
@@ -60,8 +86,27 @@ export interface HighScoreRecord {
   classic: number;
   blitz: number;
   zen: number;
+  duel: number;
+  duelWins: number;
+  duelLosses: number;
   bestCombo: number;
   gamesPlayed: number;
+}
+
+export interface AppearancePrefs {
+  pieceStyle: PieceStyle;
+  quirkyEyes: boolean;
+  boardTheme: BoardThemeId;
+  colorMode: ColorMode;
+}
+
+export interface SwapAnimState {
+  id: number;
+  from: Coord;
+  to: Coord;
+  fromType: PieceType;
+  toType: PieceType;
+  phase: 'forward' | 'bounce';
 }
 
 export interface RankInfo {

@@ -1,5 +1,15 @@
 import { BOARD_SIZE, getLegalSwapTargets, inBounds, PIECE_META, PIECE_ORDER } from './chessRules';
-import { BoardGrid, BoardPiece, Coord, MatchGroup, MatchTier, PieceType, ValidSwap } from './types';
+import {
+  BoardGrid,
+  BoardPiece,
+  CapturedPiecesState,
+  Coord,
+  MatchGroup,
+  MatchTier,
+  PieceColor,
+  PieceType,
+  ValidSwap,
+} from './types';
 
 let nextPieceId = 1;
 
@@ -8,6 +18,10 @@ export function allocatePieceId(): number {
 }
 
 const TOTAL_WEIGHT = PIECE_ORDER.reduce((sum, type) => sum + PIECE_META[type].weight, 0);
+
+export function randomPieceColor(): PieceColor {
+  return Math.random() < 0.5 ? 'w' : 'b';
+}
 
 export function randomPieceType(excludeTypes?: Set<PieceType>): PieceType {
   const candidates = excludeTypes
@@ -41,10 +55,12 @@ export function swapPiecesOnBoard(board: BoardGrid, a: Coord, b: Coord): BoardGr
 }
 
 /**
- * Finds all horizontal and vertical matches of 3+ identical pieces,
+ * Finds all horizontal and vertical matches of 3+ identical piece types,
  * merging overlapping runs of the same piece type into unified MatchGroups.
+ * Mixed colors always match by type; in 2-color mode, `pureColor` is set when
+ * every piece in the group shares the same color.
  */
-export function findMatches(board: BoardGrid): MatchGroup[] {
+export function findMatches(board: BoardGrid, twoColorMode = false): MatchGroup[] {
   interface RawRun {
     type: PieceType;
     cells: Coord[];
@@ -158,15 +174,51 @@ export function findMatches(board: BoardGrid): MatchGroup[] {
       }
     }
 
-    const hasRank8Pawn =
-      runs[i].type === 'pawn' && cells.some((cell) => cell.row === 0);
+    let pureColor: PieceColor | null = null;
+    if (twoColorMode && cells.length > 0) {
+      const firstColor = board[cells[0].row][cells[0].col]?.color ?? null;
+      if (
+        firstColor &&
+        cells.every((cell) => board[cell.row][cell.col]?.color === firstColor)
+      ) {
+        pureColor = firstColor;
+      }
+    }
+
+    let hasPromotionPawn = false;
+    let promotionColor: PieceColor | null = null;
+    if (runs[i].type === 'pawn') {
+      if (!twoColorMode) {
+        if (cells.some((cell) => cell.row === 0)) {
+          hasPromotionPawn = true;
+          promotionColor = 'w';
+        }
+      } else {
+        for (const cell of cells) {
+          const piece = board[cell.row][cell.col];
+          if (!piece) continue;
+          if (piece.color === 'w' && cell.row === 0) {
+            hasPromotionPawn = true;
+            promotionColor = 'w';
+            break;
+          }
+          if (piece.color === 'b' && cell.row === BOARD_SIZE - 1) {
+            hasPromotionPawn = true;
+            promotionColor = 'b';
+            break;
+          }
+        }
+      }
+    }
 
     groups.push({
       type: runs[i].type,
       cells,
       tier,
       anchor,
-      hasRank8Pawn,
+      hasPromotionPawn,
+      promotionColor,
+      pureColor,
     });
   }
 
@@ -199,8 +251,20 @@ export function expandMatchedCells(groups: MatchGroup[]): Set<string> {
   return clearSet;
 }
 
+export function computeMaterialTotal(pieces: PieceType[]): number {
+  return pieces.reduce((sum, t) => sum + PIECE_META[t].materialValue, 0);
+}
+
 /**
- * Computes score, bonus moves, and bonus seconds for a single cascade resolution step.
+ * Net material advantage: positive = White ahead, negative = Black ahead.
+ */
+export function computeMaterialAdvantage(captured: CapturedPiecesState): number {
+  return computeMaterialTotal(captured.byWhite) - computeMaterialTotal(captured.byBlack);
+}
+
+/**
+ * Computes score, bonus moves, bonus seconds, promotions, and pure-color captures
+ * for a single cascade resolution step.
  */
 export function scoreMatchGroups(
   groups: MatchGroup[],
@@ -211,13 +275,17 @@ export function scoreMatchGroups(
   bonusMoves: number;
   bonusSeconds: number;
   bestTier: MatchTier;
-  promotionCols: number[];
+  promotions: { col: number; color: PieceColor }[];
+  capturedByWhite: PieceType[];
+  capturedByBlack: PieceType[];
 } {
   let basePoints = 0;
   let bonusMoves = 0;
   let bonusSeconds = 0;
   let bestTier: MatchTier = 'standard';
-  const promotionCols = new Set<number>();
+  const promoMap = new Map<string, { col: number; color: PieceColor }>();
+  const capturedByWhite: PieceType[] = [];
+  const capturedByBlack: PieceType[] = [];
 
   for (const group of groups) {
     if (group.tier === 'checkmate') {
@@ -234,11 +302,23 @@ export function scoreMatchGroups(
       basePoints += 100;
     }
 
-    if (group.hasRank8Pawn) {
+    if (group.hasPromotionPawn && group.promotionColor) {
       basePoints += 250;
+      const targetRow = group.promotionColor === 'w' ? 0 : BOARD_SIZE - 1;
       for (const cell of group.cells) {
-        if (cell.row === 0) promotionCols.add(cell.col);
+        if (cell.row === targetRow) {
+          promoMap.set(`${cell.col},${group.promotionColor}`, {
+            col: cell.col,
+            color: group.promotionColor,
+          });
+        }
       }
+    }
+
+    if (group.pureColor === 'w') {
+      capturedByWhite.push(group.type);
+    } else if (group.pureColor === 'b') {
+      capturedByBlack.push(group.type);
     }
   }
 
@@ -256,60 +336,113 @@ export function scoreMatchGroups(
     bonusMoves,
     bonusSeconds,
     bestTier,
-    promotionCols: Array.from(promotionCols),
+    promotions: Array.from(promoMap.values()),
+    capturedByWhite,
+    capturedByBlack,
   };
 }
 
 /**
- * Removes cleared cells, applies downward gravity preserving piece IDs,
- * and spawns fresh pieces from the top (promoting to a Queen in any promoted column).
+ * Removes cleared cells, applies visual-downward gravity preserving piece IDs,
+ * and spawns fresh pieces from the visual top (promoting to a Queen in any promoted column).
  */
 export function collapseAndRefillBoard(
   board: BoardGrid,
   clearedKeys: Set<string>,
-  promotionCols: number[] = []
+  promotions: { col: number; color: PieceColor }[] = [],
+  flipped = false
 ): BoardGrid {
   const next: BoardGrid = Array.from({ length: BOARD_SIZE }, () =>
     Array.from({ length: BOARD_SIZE }, () => null)
   );
-  const promotedSet = new Set(promotionCols);
+  const promoByCol = new Map<number, PieceColor>();
+  for (const p of promotions) {
+    if (!promoByCol.has(p.col)) {
+      promoByCol.set(p.col, p.color);
+    }
+  }
 
   for (let col = 0; col < BOARD_SIZE; col++) {
     const survivors: BoardPiece[] = [];
-    for (let row = BOARD_SIZE - 1; row >= 0; row--) {
-      const piece = board[row][col];
-      if (piece && !clearedKeys.has(`${row},${col}`)) {
-        survivors.push(piece);
+
+    if (!flipped) {
+      // Visual bottom is row 7: pack survivors toward row 7, refill from row 0..writeRow
+      for (let row = BOARD_SIZE - 1; row >= 0; row--) {
+        const piece = board[row][col];
+        if (piece && !clearedKeys.has(`${row},${col}`)) {
+          survivors.push(piece);
+        }
       }
-    }
 
-    let writeRow = BOARD_SIZE - 1;
-    for (const piece of survivors) {
-      next[writeRow][col] = {
-        ...piece,
-        row: writeRow,
-        col,
-        isNew: false,
-        isClearing: false,
-      };
-      writeRow--;
-    }
+      let writeRow = BOARD_SIZE - 1;
+      for (const piece of survivors) {
+        next[writeRow][col] = {
+          ...piece,
+          row: writeRow,
+          col,
+          isNew: false,
+          isClearing: false,
+        };
+        writeRow--;
+      }
 
-    let promotionGranted = false;
-    while (writeRow >= 0) {
-      const shouldPromote = promotedSet.has(col) && !promotionGranted;
-      if (shouldPromote) promotionGranted = true;
+      let promotionGranted = false;
+      const promoColor = promoByCol.get(col);
+      while (writeRow >= 0) {
+        const shouldPromote = Boolean(promoColor) && !promotionGranted;
+        if (shouldPromote) promotionGranted = true;
 
-      next[writeRow][col] = {
-        id: allocatePieceId(),
-        type: shouldPromote ? 'queen' : randomPieceType(),
-        row: writeRow,
-        col,
-        isNew: true,
-        isClearing: false,
-        isPromoted: shouldPromote,
-      };
-      writeRow--;
+        next[writeRow][col] = {
+          id: allocatePieceId(),
+          type: shouldPromote ? 'queen' : randomPieceType(),
+          color: shouldPromote && promoColor ? promoColor : randomPieceColor(),
+          row: writeRow,
+          col,
+          isNew: true,
+          isClearing: false,
+          isPromoted: shouldPromote,
+        };
+        writeRow--;
+      }
+    } else {
+      // Flipped: visual bottom is row 0, visual top is row 7
+      for (let row = 0; row < BOARD_SIZE; row++) {
+        const piece = board[row][col];
+        if (piece && !clearedKeys.has(`${row},${col}`)) {
+          survivors.push(piece);
+        }
+      }
+
+      let writeRow = 0;
+      for (const piece of survivors) {
+        next[writeRow][col] = {
+          ...piece,
+          row: writeRow,
+          col,
+          isNew: false,
+          isClearing: false,
+        };
+        writeRow++;
+      }
+
+      let promotionGranted = false;
+      const promoColor = promoByCol.get(col);
+      while (writeRow < BOARD_SIZE) {
+        const shouldPromote = Boolean(promoColor) && !promotionGranted;
+        if (shouldPromote) promotionGranted = true;
+
+        next[writeRow][col] = {
+          id: allocatePieceId(),
+          type: shouldPromote ? 'queen' : randomPieceType(),
+          color: shouldPromote && promoColor ? promoColor : randomPieceColor(),
+          row: writeRow,
+          col,
+          isNew: true,
+          isClearing: false,
+          isPromoted: shouldPromote,
+        };
+        writeRow++;
+      }
     }
   }
 
@@ -317,9 +450,15 @@ export function collapseAndRefillBoard(
 }
 
 /**
- * Finds all match-producing legal chess swaps on the board, sorted by tactical strength.
+ * Finds all match-producing legal chess swaps on the board, sorted by tactical strength
+ * (and player material delta in Duel mode).
  */
-export function findAllValidSwaps(board: BoardGrid): ValidSwap[] {
+export function findAllValidSwaps(
+  board: BoardGrid,
+  options?: { twoColorMode?: boolean; preferredSide?: PieceColor | null }
+): ValidSwap[] {
+  const twoColorMode = options?.twoColorMode ?? false;
+  const preferredSide = options?.preferredSide ?? null;
   const valid: ValidSwap[] = [];
 
   for (let r = 0; r < BOARD_SIZE; r++) {
@@ -328,27 +467,47 @@ export function findAllValidSwaps(board: BoardGrid): ValidSwap[] {
       if (!piece) continue;
 
       const from: Coord = { row: r, col: c };
-      const targets = getLegalSwapTargets(board, from);
+      const targets = getLegalSwapTargets(board, from, twoColorMode);
 
       for (const to of targets) {
         const simulated = swapPiecesOnBoard(board, from, to);
-        const matches = findMatches(simulated);
+        const matches = findMatches(simulated, twoColorMode);
         if (matches.length > 0) {
           const cleared = expandMatchedCells(matches);
-          const { points, bestTier } = scoreMatchGroups(matches, cleared.size, 1);
+          const { points, bestTier, capturedByWhite, capturedByBlack } = scoreMatchGroups(
+            matches,
+            cleared.size,
+            1
+          );
+          let netPlayerMaterialDelta: number | undefined;
+          if (twoColorMode && preferredSide) {
+            const whiteGain = computeMaterialTotal(capturedByWhite);
+            const blackGain = computeMaterialTotal(capturedByBlack);
+            netPlayerMaterialDelta =
+              preferredSide === 'w' ? whiteGain - blackGain : blackGain - whiteGain;
+          }
+
           valid.push({
             from,
             to,
             pieceType: piece.type,
             estimatedScore: points,
             bestTier,
+            netPlayerMaterialDelta,
           });
         }
       }
     }
   }
 
-  valid.sort((a, b) => b.estimatedScore - a.estimatedScore);
+  valid.sort((a, b) => {
+    if (preferredSide && twoColorMode) {
+      const da = a.netPlayerMaterialDelta ?? 0;
+      const db = b.netPlayerMaterialDelta ?? 0;
+      if (db !== da) return db - da;
+    }
+    return b.estimatedScore - a.estimatedScore;
+  });
   return valid;
 }
 
@@ -356,7 +515,7 @@ export function findAllValidSwaps(board: BoardGrid): ValidSwap[] {
  * Generates an initial 8x8 chessboard with zero pre-existing 3-matches
  * and at least 5 valid chess-movement match swaps.
  */
-export function createInitialBoard(): BoardGrid {
+export function createInitialBoard(twoColorMode = false): BoardGrid {
   for (let attempt = 0; attempt < 40; attempt++) {
     const board: BoardGrid = Array.from({ length: BOARD_SIZE }, () =>
       Array.from({ length: BOARD_SIZE }, () => null)
@@ -385,6 +544,7 @@ export function createInitialBoard(): BoardGrid {
         board[r][c] = {
           id: allocatePieceId(),
           type: randomPieceType(forbidden),
+          color: randomPieceColor(),
           row: r,
           col: c,
           isNew: false,
@@ -393,12 +553,11 @@ export function createInitialBoard(): BoardGrid {
       }
     }
 
-    if (findAllValidSwaps(board).length >= 5) {
+    if (findAllValidSwaps(board, { twoColorMode }).length >= 5) {
       return board;
     }
   }
 
-  // Fallback guaranteed board
   return createInitialBoardFallback();
 }
 
@@ -407,6 +566,7 @@ function createInitialBoardFallback(): BoardGrid {
     Array.from({ length: BOARD_SIZE }, (_, c) => ({
       id: allocatePieceId(),
       type: PIECE_ORDER[(r * 2 + c) % PIECE_ORDER.length],
+      color: (r + c) % 2 === 0 ? 'w' : 'b',
       row: r,
       col: c,
     }))
@@ -415,10 +575,10 @@ function createInitialBoardFallback(): BoardGrid {
 }
 
 /**
- * Shuffles the board's existing piece types cleanly so there are zero immediate matches
+ * Shuffles the board's existing pieces cleanly so there are zero immediate matches
  * and at least 3 playable chess swaps, preserving piece IDs for crisp visual transition.
  */
-export function reshuffleBoard(board: BoardGrid): BoardGrid {
+export function reshuffleBoard(board: BoardGrid, twoColorMode = false): BoardGrid {
   const pieces: BoardPiece[] = [];
   for (let r = 0; r < BOARD_SIZE; r++) {
     for (let c = 0; c < BOARD_SIZE; c++) {
@@ -451,10 +611,13 @@ export function reshuffleBoard(board: BoardGrid): BoardGrid {
       }
     }
 
-    if (findMatches(candidate).length === 0 && findAllValidSwaps(candidate).length >= 3) {
+    if (
+      findMatches(candidate, twoColorMode).length === 0 &&
+      findAllValidSwaps(candidate, { twoColorMode }).length >= 3
+    ) {
       return candidate;
     }
   }
 
-  return createInitialBoard();
+  return createInitialBoard(twoColorMode);
 }

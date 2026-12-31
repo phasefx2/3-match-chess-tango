@@ -1,15 +1,44 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BOARD_SIZE, coordsEqual, FILES, PIECE_META, RANKS, toAlgebraic } from '../game/chessRules';
-import { BoardGrid, BoardPiece, Coord, FloatingCallout, ValidSwap } from '../game/types';
+import { computeMaterialAdvantage } from '../game/engine';
+import { BoardThemeSpec } from '../game/themes';
+import {
+  BoardGrid,
+  BoardPiece,
+  CapturedPiecesState,
+  ColorMode,
+  Coord,
+  DuelTargetMargin,
+  FloatingCallout,
+  PieceColor,
+  PieceMood,
+  PieceStyle,
+  PieceType,
+  SwapAnimState,
+  ValidSwap,
+} from '../game/types';
+import { CapturedTray } from './CapturedTray';
 import { ChessPieceIcon } from './ChessPieceIcon';
 
 interface ChessMatchBoardProps {
   board: BoardGrid;
+  boardTheme: BoardThemeSpec;
+  pieceStyle: PieceStyle;
+  quirkyEyes: boolean;
+  colorMode: ColorMode;
+  flipped: boolean;
+  captured?: CapturedPiecesState;
+  duelSide?: PieceColor | null;
+  duelTarget?: DuelTargetMargin;
   selected: Coord | null;
   legalTargets: Coord[];
   hintSwap: ValidSwap | null;
   lastSwap: { from: Coord; to: Coord } | null;
+  swapAnim: SwapAnimState | null;
   clearingKeys: Set<string>;
+  celebrationKeys: Set<string>;
+  boardShake: boolean;
+  confettiAnchor: Coord | null;
   floatingCallouts: FloatingCallout[];
   isAnimating: boolean;
   onSquareClick: (coord: Coord) => void;
@@ -17,13 +46,122 @@ interface ChessMatchBoardProps {
   onHoverPiece: (coord: Coord | null) => void;
 }
 
+function clamp01(t: number): number {
+  return Math.max(0, Math.min(1, t));
+}
+
+function easeInOutQuad(t: number): number {
+  const x = clamp01(t);
+  return x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2;
+}
+
+/**
+ * Ports LikeMakta's computeQuirkyPieceTransform physics for SVG pieces:
+ * Windup anticipation squash -> energetic flight (Knight 360 flip, Pawn hop, Slider lean) -> elastic land.
+ */
+function computeQuirkyTransform(
+  type: PieceType,
+  progress: number,
+  dx: number,
+  dy: number
+): {
+  travelT: number;
+  scaleX: number;
+  scaleY: number;
+  rotationDeg: number;
+  liftPct: number;
+} {
+  const windupEnd = 0.12;
+  const flightEnd = 0.68;
+  const dirSign = dx !== 0 ? Math.sign(dx) : dy < 0 ? 1 : -1;
+
+  if (progress < windupEnd) {
+    const w = progress / windupEnd;
+    const squash = Math.sin(w * Math.PI) * 0.14;
+    return {
+      travelT: 0,
+      scaleX: 1 + squash,
+      scaleY: 1 - squash,
+      rotationDeg: -dirSign * squash * 38,
+      liftPct: 0,
+    };
+  }
+
+  if (progress < flightEnd) {
+    const f = (progress - windupEnd) / (flightEnd - windupEnd);
+    const travelT = easeInOutQuad(f);
+    const arc = Math.sin(f * Math.PI);
+
+    if (type === 'knight') {
+      return {
+        travelT,
+        scaleX: 1 - arc * 0.14,
+        scaleY: 1 + arc * 0.2,
+        rotationDeg: dirSign * f * 360,
+        liftPct: arc * 42,
+      };
+    }
+
+    if (type === 'pawn') {
+      return {
+        travelT,
+        scaleX: 1 - arc * 0.1,
+        scaleY: 1 + arc * 0.16,
+        rotationDeg: dirSign * arc * 11,
+        liftPct: arc * 22,
+      };
+    }
+
+    return {
+      travelT,
+      scaleX: 1 + arc * 0.12,
+      scaleY: 1 - arc * 0.08,
+      rotationDeg: dirSign * arc * 9,
+      liftPct: arc * 16,
+    };
+  }
+
+  const land = (progress - flightEnd) / (1 - flightEnd);
+  const bounce = Math.sin(land * Math.PI * 2) * Math.exp(-land * 3.6);
+  return {
+    travelT: 1,
+    scaleX: 1 + bounce * 0.24,
+    scaleY: 1 - bounce * 0.22,
+    rotationDeg: dirSign * bounce * 5,
+    liftPct: Math.max(0, -bounce * 4),
+  };
+}
+
+const CONFETTI_PARTICLES = [
+  { tx: '-42px', ty: '-52px', rot: '-210deg', color: '#FACC15' },
+  { tx: '44px', ty: '-48px', rot: '220deg', color: '#FB7185' },
+  { tx: '-56px', ty: '-14px', rot: '-160deg', color: '#34D399' },
+  { tx: '58px', ty: '-10px', rot: '180deg', color: '#60A5FA' },
+  { tx: '-26px', ty: '40px', rot: '-140deg', color: '#A78BFA' },
+  { tx: '28px', ty: '42px', rot: '165deg', color: '#F97316' },
+  { tx: '0px', ty: '-62px', rot: '290deg', color: '#FDE047' },
+  { tx: '0px', ty: '48px', rot: '-250deg', color: '#38BDF8' },
+];
+
 export function ChessMatchBoard({
   board,
+  boardTheme,
+  pieceStyle,
+  quirkyEyes,
+  colorMode,
+  flipped,
+  captured,
+  duelSide = null,
+  duelTarget,
   selected,
   legalTargets,
   hintSwap,
   lastSwap,
+  swapAnim,
   clearingKeys,
+  celebrationKeys,
+  boardShake,
+  confettiAnchor,
   floatingCallouts,
   isAnimating,
   onSquareClick,
@@ -32,7 +170,45 @@ export function ChessMatchBoard({
 }: ChessMatchBoardProps) {
   const gridRef = useRef<HTMLDivElement | null>(null);
   const [hoveredCoord, setHoveredCoord] = useState<Coord | null>(null);
+  const [animProgress, setAnimProgress] = useState(1);
   const dragStartRef = useRef<{ coord: Coord; x: number; y: number; dragged: boolean } | null>(null);
+
+  // Run rAF physics curve during swaps when in Quirky mode
+  useEffect(() => {
+    if (!swapAnim || pieceStyle !== 'quirky') {
+      setAnimProgress(1);
+      return;
+    }
+
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reducedMotion) {
+      setAnimProgress(1);
+      return;
+    }
+
+    let rafId = 0;
+    const duration = 220;
+    const start = performance.now();
+    setAnimProgress(0);
+
+    const tick = (now: number) => {
+      const p = clamp01((now - start) / duration);
+      setAnimProgress(p);
+      if (p < 1) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [swapAnim, pieceStyle]);
+
+  const toDisplayRow = (row: number) => (flipped ? BOARD_SIZE - 1 - row : row);
+  const toDisplayCol = (col: number) => (flipped ? BOARD_SIZE - 1 - col : col);
+  const fromDisplayRow = (dRow: number) => (flipped ? BOARD_SIZE - 1 - dRow : dRow);
+  const fromDisplayCol = (dCol: number) => (flipped ? BOARD_SIZE - 1 - dCol : dCol);
 
   const legalTargetSet = useMemo(() => {
     const s = new Set<string>();
@@ -50,14 +226,12 @@ export function ChessMatchBoard({
         if (p) list.push(p);
       }
     }
-    // Stable sort by id so React DOM nodes stay anchored during swaps/gravity
     list.sort((a, b) => a.id - b.id);
     return list;
   }, [board]);
 
   const selectedPiece = selected ? board[selected.row]?.[selected.col] ?? null : null;
 
-  // Build trajectory line for hovered legal target OR active hint
   const trajectory = useMemo(() => {
     if (selected && hoveredCoord && legalTargetSet.has(`${hoveredCoord.row},${hoveredCoord.col}`)) {
       return {
@@ -85,16 +259,15 @@ export function ChessMatchBoard({
     const relX = clientX - rect.left;
     const relY = clientY - rect.top;
     if (relX < 0 || relY < 0 || relX >= rect.width || relY >= rect.height) return null;
-    const col = Math.min(BOARD_SIZE - 1, Math.max(0, Math.floor((relX / rect.width) * BOARD_SIZE)));
-    const row = Math.min(BOARD_SIZE - 1, Math.max(0, Math.floor((relY / rect.height) * BOARD_SIZE)));
-    return { row, col };
+    const dCol = Math.min(BOARD_SIZE - 1, Math.max(0, Math.floor((relX / rect.width) * BOARD_SIZE)));
+    const dRow = Math.min(BOARD_SIZE - 1, Math.max(0, Math.floor((relY / rect.height) * BOARD_SIZE)));
+    return { row: fromDisplayRow(dRow), col: fromDisplayCol(dCol) };
   };
 
   const handlePointerDown = (coord: Coord, e: React.PointerEvent) => {
     if (isAnimating) return;
     if (e.button !== 0) return;
 
-    // If clicking a legal swap target of the currently selected piece, handle immediately via click
     if (selected && legalTargetSet.has(`${coord.row},${coord.col}`)) {
       dragStartRef.current = null;
       onSquareClick(coord);
@@ -117,7 +290,6 @@ export function ChessMatchBoard({
     const dy = e.clientY - start.y;
     if (!start.dragged && Math.hypot(dx, dy) > 14) {
       start.dragged = true;
-      // Select the dragged piece immediately so its legal targets light up while dragging
       if (!coordsEqual(selected, start.coord)) {
         onSquareClick(start.coord);
       }
@@ -146,15 +318,14 @@ export function ChessMatchBoard({
   };
 
   const buildTrajectoryPath = (from: Coord, to: Coord, isKnight: boolean) => {
-    const x1 = (from.col + 0.5) * 100;
-    const y1 = (from.row + 0.5) * 100;
-    const x2 = (to.col + 0.5) * 100;
-    const y2 = (to.row + 0.5) * 100;
+    const x1 = (toDisplayCol(from.col) + 0.5) * 100;
+    const y1 = (toDisplayRow(from.row) + 0.5) * 100;
+    const x2 = (toDisplayCol(to.col) + 0.5) * 100;
+    const y2 = (toDisplayRow(to.row) + 0.5) * 100;
 
     if (isKnight) {
       const dRow = Math.abs(to.row - from.row);
       const dCol = Math.abs(to.col - from.col);
-      // Bend along the 2-square leg first for classic L-shape visual clarity
       const midX = dCol === 2 ? x2 : x1;
       const midY = dRow === 2 ? y2 : y1;
       return `M ${x1} ${y1} L ${midX} ${midY} L ${x2} ${y2}`;
@@ -163,14 +334,48 @@ export function ChessMatchBoard({
     return `M ${x1} ${y1} L ${x2} ${y2}`;
   };
 
+  const displayRanks = flipped ? [...RANKS].reverse() : RANKS;
+  const displayFiles = flipped ? [...FILES].reverse() : FILES;
+
+  const netAdv = captured ? computeMaterialAdvantage(captured) : 0;
+  const topSide: PieceColor = flipped ? 'w' : 'b';
+  const bottomSide: PieceColor = flipped ? 'b' : 'w';
+
+  const topAdv = topSide === 'w' ? Math.max(0, netAdv) : Math.max(0, -netAdv);
+  const bottomAdv = bottomSide === 'w' ? Math.max(0, netAdv) : Math.max(0, -netAdv);
+
+  const gazeTarget = selected ?? hoveredCoord;
+
   return (
-    <div className="relative select-none">
-      {/* Walnut Tournament Frame */}
-      <div className="rounded-xl bg-[#271E17] p-2.5 sm:p-3.5 shadow-[0_24px_60px_rgba(0,0,0,0.6)] border border-[#46362A]">
+    <div className="relative select-none space-y-2">
+      {/* Top Captured Pieces Edge Tray (2-Color / Duel Mode) */}
+      {colorMode === 'two-color' && captured && (
+        <CapturedTray
+          side={topSide}
+          capturedPieces={topSide === 'w' ? captured.byWhite : captured.byBlack}
+          advantage={topAdv}
+          isPlayer={duelSide === topSide}
+          targetMargin={duelSide ? duelTarget : undefined}
+          pieceStyle={pieceStyle}
+          quirkyEyes={quirkyEyes}
+          accentHex={boardTheme.accent}
+        />
+      )}
+
+      {/* Board Frame */}
+      <div
+        className={`rounded-xl p-2.5 sm:p-3.5 shadow-[0_24px_60px_rgba(0,0,0,0.6)] border transition-colors ${
+          boardShake ? 'gm-board-shake' : ''
+        }`}
+        style={{
+          backgroundColor: boardTheme.frameBg,
+          borderColor: boardTheme.frameBorder,
+        }}
+      >
         <div className="flex">
-          {/* Left Rank Labels (8 to 1) */}
-          <div className="hidden sm:grid grid-rows-8 pr-2.5 text-[11px] font-mono tabular-nums text-[#A69784]">
-            {RANKS.map((rank) => (
+          {/* Left Rank Labels */}
+          <div className="hidden sm:grid grid-rows-8 pr-2.5 text-[11px] font-mono tabular-nums text-[#C9C1B4]">
+            {displayRanks.map((rank) => (
               <div key={rank} className="flex items-center justify-center leading-none">
                 {rank}
               </div>
@@ -178,8 +383,10 @@ export function ChessMatchBoard({
           </div>
 
           <div className="flex-1">
-            {/* Inner Gold Hairline Inset */}
-            <div className="rounded-md p-[2px] bg-[#594433]">
+            <div
+              className="rounded-md p-[2px]"
+              style={{ backgroundColor: boardTheme.frameBorder }}
+            >
               <div
                 ref={gridRef}
                 onPointerMove={handlePointerMove}
@@ -195,8 +402,10 @@ export function ChessMatchBoard({
               >
                 {/* Layer 1: 8x8 Interactive Squares */}
                 <div className="relative z-0 grid grid-cols-8 grid-rows-8 w-full h-full">
-                  {Array.from({ length: BOARD_SIZE }, (_, row) =>
-                    Array.from({ length: BOARD_SIZE }, (_, col) => {
+                  {Array.from({ length: BOARD_SIZE }, (_, dRow) =>
+                    Array.from({ length: BOARD_SIZE }, (_, dCol) => {
+                      const row = fromDisplayRow(dRow);
+                      const col = fromDisplayCol(dCol);
                       const isLight = (row + col) % 2 === 0;
                       const key = `${row},${col}`;
                       const coord = { row, col };
@@ -212,7 +421,13 @@ export function ChessMatchBoard({
                       const piece = board[row][col];
 
                       const squareLabel = piece
-                        ? `${toAlgebraic(coord)}: ${PIECE_META[piece.type].name}${
+                        ? `${toAlgebraic(coord)}: ${
+                            colorMode === 'two-color'
+                              ? piece.color === 'w'
+                                ? 'White '
+                                : 'Black '
+                              : ''
+                          }${PIECE_META[piece.type].name}${
                             isLegalTarget ? ' (legal swap target)' : ''
                           }`
                         : toAlgebraic(coord);
@@ -234,14 +449,23 @@ export function ChessMatchBoard({
                             setHoveredCoord(coord);
                             onHoverPiece(coord);
                           }}
-                          className={`relative w-full h-full flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#F5C04F] transition-colors duration-150 cursor-pointer ${
-                            isLight ? 'bg-[#EBE3D2]' : 'bg-[#836750]'
-                          }`}
+                          style={{
+                            backgroundColor: isLight
+                              ? boardTheme.lightSquare
+                              : boardTheme.darkSquare,
+                          }}
+                          className="relative w-full h-full flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#F5C04F] transition-colors duration-150 cursor-pointer"
                         >
-                          {/* Last swap subtle warm highlight */}
+                          {/* Last swap highlight */}
                           {isLastSwap && !isSelected && (
                             <span
-                              className="absolute inset-0 bg-[#D99B26]/20 pointer-events-none"
+                              className="absolute inset-0 pointer-events-none"
+                              style={{
+                                backgroundColor: isLight
+                                  ? boardTheme.lastMoveLight
+                                  : boardTheme.lastMoveDark,
+                                opacity: 0.45,
+                              }}
                               aria-hidden="true"
                             />
                           )}
@@ -249,7 +473,11 @@ export function ChessMatchBoard({
                           {/* Selected piece glow */}
                           {isSelected && (
                             <span
-                              className="absolute inset-0 bg-[#D99B26]/42 ring-[3px] ring-inset ring-[#F6C453] pointer-events-none"
+                              className="absolute inset-0 pointer-events-none ring-[3px] ring-inset"
+                              style={{
+                                backgroundColor: `${boardTheme.accent}52`,
+                                boxShadow: `inset 0 0 0 3px ${boardTheme.accent}`,
+                              }}
                               aria-hidden="true"
                             />
                           )}
@@ -258,19 +486,28 @@ export function ChessMatchBoard({
                           {isLegalTarget && !isSelected && (
                             <>
                               <span
-                                className={`absolute inset-0 pointer-events-none transition-opacity duration-150 ${
-                                  isHovered ? 'bg-[#D99B26]/38' : 'bg-[#D99B26]/14'
-                                }`}
+                                className="absolute inset-0 pointer-events-none transition-opacity duration-150"
+                                style={{
+                                  backgroundColor: isHovered
+                                    ? `${boardTheme.accent}55`
+                                    : `${boardTheme.accent}22`,
+                                }}
                                 aria-hidden="true"
                               />
                               <span
                                 className={`absolute inset-[5px] rounded-full border-2 pointer-events-none transition-transform duration-150 ${
-                                  isHovered
-                                    ? 'border-[#1A140F] scale-95 bg-[#F6C453]/25'
-                                    : isLight
-                                      ? 'border-[#9A6708]/75'
-                                      : 'border-[#F7D174]/85'
+                                  isHovered ? 'scale-95' : ''
                                 }`}
+                                style={{
+                                  borderColor: isHovered
+                                    ? '#1A140F'
+                                    : isLight
+                                      ? 'rgba(29, 30, 34, 0.52)'
+                                      : 'rgba(255, 251, 242, 0.78)',
+                                  backgroundColor: isHovered
+                                    ? `${boardTheme.accent}35`
+                                    : 'transparent',
+                                }}
                                 aria-hidden="true"
                               />
                             </>
@@ -288,12 +525,41 @@ export function ChessMatchBoard({
                             />
                           )}
 
-                          {/* Match clear burst ring */}
+                          {/* Match clear burst ring + LikeMakta impact rays */}
                           {isClearing && (
-                            <span
-                              className="absolute inset-[10%] rounded-full border-[3px] border-[#FDE047] bg-[#F59E0B]/30 gm-burst-ring pointer-events-none"
-                              aria-hidden="true"
-                            />
+                            <>
+                              <span
+                                className="absolute inset-[10%] rounded-full border-[3px] border-[#FDE047] bg-[#F59E0B]/30 gm-burst-ring pointer-events-none"
+                                aria-hidden="true"
+                              />
+                              {pieceStyle === 'quirky' && (
+                                <svg
+                                  viewBox="0 0 64 64"
+                                  className="absolute inset-0 w-full h-full gm-impact-rays pointer-events-none"
+                                  aria-hidden="true"
+                                >
+                                  {Array.from({ length: 8 }, (_, rayIdx) => {
+                                    const angle = (rayIdx / 8) * Math.PI * 2 + 0.25;
+                                    const x1 = 32 + Math.cos(angle) * 12;
+                                    const y1 = 32 + Math.sin(angle) * 12;
+                                    const x2 = 32 + Math.cos(angle) * 28;
+                                    const y2 = 32 + Math.sin(angle) * 28;
+                                    return (
+                                      <line
+                                        key={rayIdx}
+                                        x1={x1}
+                                        y1={y1}
+                                        x2={x2}
+                                        y2={y2}
+                                        stroke="#FFE880"
+                                        strokeWidth="3"
+                                        strokeLinecap="round"
+                                      />
+                                    );
+                                  })}
+                                </svg>
+                              )}
+                            </>
                           )}
                         </button>
                       );
@@ -320,50 +586,99 @@ export function ChessMatchBoard({
                     <path
                       d={buildTrajectoryPath(trajectory.from, trajectory.to, trajectory.isKnight)}
                       fill="none"
-                      stroke={trajectory.isHint ? '#34D399' : '#F6C453'}
+                      stroke={trajectory.isHint ? '#34D399' : boardTheme.accent}
                       strokeWidth="6"
                       strokeDasharray={trajectory.isHint ? '14 10' : 'none'}
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     />
                     <circle
-                      cx={(trajectory.from.col + 0.5) * 100}
-                      cy={(trajectory.from.row + 0.5) * 100}
+                      cx={(toDisplayCol(trajectory.from.col) + 0.5) * 100}
+                      cy={(toDisplayRow(trajectory.from.row) + 0.5) * 100}
                       r="11"
-                      fill={trajectory.isHint ? '#34D399' : '#F6C453'}
+                      fill={trajectory.isHint ? '#34D399' : boardTheme.accent}
                       stroke="#14181F"
                       strokeWidth="4"
                     />
                     <circle
-                      cx={(trajectory.to.col + 0.5) * 100}
-                      cy={(trajectory.to.row + 0.5) * 100}
+                      cx={(toDisplayCol(trajectory.to.col) + 0.5) * 100}
+                      cy={(toDisplayRow(trajectory.to.row) + 0.5) * 100}
                       r="14"
-                      fill={trajectory.isHint ? '#34D399' : '#F6C453'}
+                      fill={trajectory.isHint ? '#34D399' : boardTheme.accent}
                       stroke="#14181F"
                       strokeWidth="4"
                     />
                   </svg>
                 )}
 
-                {/* Layer 3: Animated Staunton Pieces */}
+                {/* Layer 3: Animated Pieces */}
                 <div className="absolute inset-0 pointer-events-none z-20">
                   {pieces.map((piece) => {
                     const isSel = selected?.row === piece.row && selected?.col === piece.col;
                     const isLegal = legalTargetSet.has(`${piece.row},${piece.col}`);
                     const isClear = clearingKeys.has(`${piece.row},${piece.col}`);
+                    const isCelebrating = celebrationKeys.has(`${piece.row},${piece.col}`);
+
+                    const dRow = toDisplayRow(piece.row);
+                    const dCol = toDisplayCol(piece.col);
+
+                    // Determine Quirky mood & eye gaze direction
+                    let mood: PieceMood = 'normal';
+                    if (isClear) {
+                      mood = 'shocked';
+                    } else if (isCelebrating || piece.isPromoted) {
+                      mood = 'cool';
+                    } else if (swapAnim?.phase === 'bounce' && (coordsEqual(swapAnim.from, piece) || coordsEqual(swapAnim.to, piece))) {
+                      mood = 'confused';
+                    } else if (isSel) {
+                      mood = 'excited';
+                    }
+
+                    const lookDx = gazeTarget ? toDisplayCol(gazeTarget.col) - dCol : 0;
+                    const lookDy = gazeTarget ? toDisplayRow(gazeTarget.row) - dRow : 0;
+
+                    // Compute physics transform if this piece is part of active Quirky swapAnim
+                    let customInnerStyle: React.CSSProperties | undefined;
+                    let isSwappingPiece = false;
+                    if (pieceStyle === 'quirky' && swapAnim && animProgress < 1) {
+                      if (coordsEqual(swapAnim.to, piece)) {
+                        isSwappingPiece = true;
+                        const dx = toDisplayCol(swapAnim.to.col) - toDisplayCol(swapAnim.from.col);
+                        const dy = toDisplayRow(swapAnim.to.row) - toDisplayRow(swapAnim.from.row);
+                        const phys = computeQuirkyTransform(piece.type, animProgress, dx, dy);
+                        customInnerStyle = {
+                          transform: `translateY(${-phys.liftPct}%) scale(${phys.scaleX}, ${phys.scaleY}) rotate(${phys.rotationDeg}deg)`,
+                        };
+                      } else if (coordsEqual(swapAnim.from, piece)) {
+                        isSwappingPiece = true;
+                        const dx = toDisplayCol(swapAnim.from.col) - toDisplayCol(swapAnim.to.col);
+                        const dy = toDisplayRow(swapAnim.from.row) - toDisplayRow(swapAnim.to.row);
+                        const phys = computeQuirkyTransform(piece.type, animProgress, dx, dy);
+                        customInnerStyle = {
+                          transform: `translateY(${-phys.liftPct * 0.65}%) scale(${phys.scaleX}, ${phys.scaleY}) rotate(${phys.rotationDeg * 0.65}deg)`,
+                        };
+                      }
+                    }
 
                     return (
                       <div
                         key={piece.id}
                         style={{
-                          transform: `translate3d(${piece.col * 100}%, ${piece.row * 100}%, 0)`,
+                          transform: `translate3d(${dCol * 100}%, ${dRow * 100}%, 0)`,
                         }}
-                        className="absolute top-0 left-0 w-[12.5%] h-[12.5%] flex items-center justify-center transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform"
+                        className={`absolute top-0 left-0 w-[12.5%] h-[12.5%] flex items-center justify-center transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform ${
+                          isSwappingPiece ? 'z-30' : ''
+                        }`}
                       >
                         <div
-                          className={`w-[86%] h-[86%] transition-transform duration-150 ${
+                          style={customInnerStyle}
+                          className={`w-[88%] h-[88%] ${
+                            isSwappingPiece ? '' : 'transition-transform duration-150'
+                          } ${
                             isClear
-                              ? 'gm-piece-clearing'
+                              ? pieceStyle === 'quirky'
+                                ? 'gm-piece-quirky-clearing'
+                                : 'gm-piece-clearing'
                               : piece.isNew
                                 ? 'gm-drop-enter'
                                 : ''
@@ -375,18 +690,67 @@ export function ChessMatchBoard({
                                 : 'drop-shadow-[0_2px_3px_rgba(0,0,0,0.35)]'
                           }`}
                         >
-                          <ChessPieceIcon type={piece.type} />
+                          <ChessPieceIcon
+                            type={piece.type}
+                            pieceStyle={pieceStyle}
+                            colorMode={colorMode}
+                            side={piece.color}
+                            quirkyEyes={quirkyEyes}
+                            mood={mood}
+                            lookDx={lookDx}
+                            lookDy={lookDy}
+                          />
                         </div>
                       </div>
                     );
                   })}
+
+                  {/* Landing Dust Ring Puff (Quirky mode) */}
+                  {pieceStyle === 'quirky' && swapAnim && swapAnim.phase === 'forward' && (
+                    <div
+                      key={`dust-${swapAnim.id}`}
+                      style={{
+                        left: `${(toDisplayCol(swapAnim.to.col) + 0.5) * 12.5}%`,
+                        top: `${(toDisplayRow(swapAnim.to.row) + 0.8) * 12.5}%`,
+                      }}
+                      className="absolute w-[12%] h-[5%] rounded-full border-2 border-white/55 gm-dust-puff pointer-events-none"
+                    />
+                  )}
+
+                  {/* Checkmate Confetti Burst (Quirky mode) */}
+                  {pieceStyle === 'quirky' && confettiAnchor && (
+                    <div
+                      style={{
+                        left: `${(toDisplayCol(confettiAnchor.col) + 0.5) * 12.5}%`,
+                        top: `${(toDisplayRow(confettiAnchor.row) + 0.5) * 12.5}%`,
+                      }}
+                      className="absolute w-0 h-0 pointer-events-none z-40"
+                    >
+                      {CONFETTI_PARTICLES.map((p, idx) => (
+                        <span
+                          key={idx}
+                          style={
+                            {
+                              backgroundColor: p.color,
+                              '--tx': p.tx,
+                              '--ty': p.ty,
+                              '--rot': p.rot,
+                            } as React.CSSProperties
+                          }
+                          className="absolute w-2.5 h-1.5 rounded-[1px] gm-confetti-piece"
+                        />
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* Layer 4: Floating Tactical Score & Bonus Callouts */}
                 <div className="absolute inset-0 pointer-events-none z-30 overflow-hidden">
                   {floatingCallouts.map((callout) => {
-                    const leftPct = Math.min(84, Math.max(16, (callout.col + 0.5) * 12.5));
-                    const topPct = Math.min(86, Math.max(12, (callout.row + 0.35) * 12.5));
+                    const dRow = toDisplayRow(callout.row);
+                    const dCol = toDisplayCol(callout.col);
+                    const leftPct = Math.min(82, Math.max(18, (dCol + 0.5) * 12.5));
+                    const topPct = Math.min(86, Math.max(12, (dRow + 0.35) * 12.5));
                     const accentColor =
                       callout.accent === 'gold'
                         ? 'text-[#FDE047]'
@@ -419,9 +783,9 @@ export function ChessMatchBoard({
               </div>
             </div>
 
-            {/* Bottom File Labels (a to h) */}
-            <div className="hidden sm:grid grid-cols-8 pt-2 text-[11px] font-mono text-[#A69784]">
-              {FILES.map((file) => (
+            {/* Bottom File Labels */}
+            <div className="hidden sm:grid grid-cols-8 pt-2 text-[11px] font-mono text-[#C9C1B4]">
+              {displayFiles.map((file) => (
                 <div key={file} className="text-center leading-none">
                   {file}
                 </div>
@@ -430,6 +794,20 @@ export function ChessMatchBoard({
           </div>
         </div>
       </div>
+
+      {/* Bottom Captured Pieces Edge Tray (2-Color / Duel Mode) */}
+      {colorMode === 'two-color' && captured && (
+        <CapturedTray
+          side={bottomSide}
+          capturedPieces={bottomSide === 'w' ? captured.byWhite : captured.byBlack}
+          advantage={bottomAdv}
+          isPlayer={duelSide === bottomSide}
+          targetMargin={duelSide ? duelTarget : undefined}
+          pieceStyle={pieceStyle}
+          quirkyEyes={quirkyEyes}
+          accentHex={boardTheme.accent}
+        />
+      )}
     </div>
   );
 }

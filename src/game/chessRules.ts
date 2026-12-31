@@ -7,6 +7,8 @@ export const RANKS = ['8', '7', '6', '5', '4', '3', '2', '1'] as const;
 
 export const PIECE_ORDER: PieceType[] = ['queen', 'rook', 'bishop', 'knight', 'king', 'pawn'];
 
+export const MATERIAL_SORT_ORDER: PieceType[] = ['queen', 'rook', 'king', 'bishop', 'knight', 'pawn'];
+
 export interface PieceMeta {
   type: PieceType;
   name: string;
@@ -14,6 +16,7 @@ export interface PieceMeta {
   colorName: string;
   accentHex: string;
   surfaceHex: string;
+  materialValue: number;
   movementSummary: string;
   movementDetail: string;
   /** 5x5 relative offsets shown on the live Piece Inspector mini-board (center is [2,2]) */
@@ -30,6 +33,7 @@ export const PIECE_META: Record<PieceType, PieceMeta> = {
     colorName: 'Ruby',
     accentHex: '#E11D48',
     surfaceHex: '#4C0D1C',
+    materialValue: 9,
     movementSummary: 'Any rank, file, or diagonal',
     movementDetail: 'Swaps with any different piece along all 8 straight and diagonal lines across the full board.',
     previewTargets: [
@@ -48,6 +52,7 @@ export const PIECE_META: Record<PieceType, PieceMeta> = {
     colorName: 'Sapphire',
     accentHex: '#2563EB',
     surfaceHex: '#102350',
+    materialValue: 5,
     movementSummary: 'Any square along rank or file',
     movementDetail: 'Swaps with any different piece horizontally or vertically across the entire row or column.',
     previewTargets: [
@@ -63,6 +68,7 @@ export const PIECE_META: Record<PieceType, PieceMeta> = {
     colorName: 'Emerald',
     accentHex: '#059669',
     surfaceHex: '#093427',
+    materialValue: 3,
     movementSummary: 'Any square along diagonals',
     movementDetail: 'Swaps with any different piece along all four diagonal rays to the edge of the board.',
     previewTargets: [
@@ -80,6 +86,7 @@ export const PIECE_META: Record<PieceType, PieceMeta> = {
     colorName: 'Amethyst',
     accentHex: '#7C3AED',
     surfaceHex: '#2A1454',
+    materialValue: 3,
     movementSummary: 'L-shape leap (2 + 1 squares)',
     movementDetail: 'Leaps in a classic chess L-pattern to swap with any different piece two squares away plus one perpendicular.',
     previewTargets: [
@@ -97,6 +104,7 @@ export const PIECE_META: Record<PieceType, PieceMeta> = {
     colorName: 'Gold',
     accentHex: '#D97706',
     surfaceHex: '#472B08',
+    materialValue: 4,
     movementSummary: '1 square in any direction',
     movementDetail: 'Swaps with any immediately adjacent different piece horizontally, vertically, or diagonally.',
     previewTargets: [
@@ -113,8 +121,9 @@ export const PIECE_META: Record<PieceType, PieceMeta> = {
     colorName: 'Obsidian',
     accentHex: '#94A3B8',
     surfaceHex: '#1E2532',
-    movementSummary: '1 forward, diagonal-forward, or 2 from Rank 2',
-    movementDetail: 'Advances upward one square straight or diagonally, plus a two-square advance from Rank 2. Matching on Rank 8 promotes a new Queen.',
+    materialValue: 1,
+    movementSummary: '1 forward, diagonal-forward, or 2 from start rank',
+    movementDetail: 'Advances one square straight or diagonally toward its promotion rank, plus a two-square advance from its starting rank. Matching on the promotion rank promotes a new Queen.',
     previewTargets: [
       [1, 1], [1, 2], [1, 3],
       [0, 2],
@@ -142,7 +151,11 @@ export function coordsEqual(a: Coord | null, b: Coord | null): boolean {
  * reach along their entire unobstructed geometric ray so their chess identities shine.
  * Same-type targets are excluded because swapping two identical pieces never changes the board.
  */
-export function getLegalSwapTargets(board: BoardGrid, from: Coord): Coord[] {
+export function getLegalSwapTargets(
+  board: BoardGrid,
+  from: Coord,
+  enforceColorDirection = false
+): Coord[] {
   const piece = board[from.row]?.[from.col];
   if (!piece) return [];
 
@@ -206,13 +219,16 @@ export function getLegalSwapTargets(board: BoardGrid, from: Coord): Coord[] {
       break;
     }
     case 'pawn': {
-      // Forward 1 & diagonal-forward 1 (upward toward Rank 8 / row 0)
-      tryAdd(from.row - 1, from.col);
-      tryAdd(from.row - 1, from.col - 1);
-      tryAdd(from.row - 1, from.col + 1);
-      // Rank 2 double-step (row === 6 is algebraic Rank 2)
-      if (from.row === 6) {
-        tryAdd(from.row - 2, from.col);
+      const isBlack = enforceColorDirection && piece.color === 'b';
+      const dir = isBlack ? 1 : -1;
+      const startRow = isBlack ? 1 : 6;
+      // Forward 1 & diagonal-forward 1
+      tryAdd(from.row + dir, from.col);
+      tryAdd(from.row + dir, from.col - 1);
+      tryAdd(from.row + dir, from.col + 1);
+      // Starting rank double-step (Rank 2 for White / row 6; Rank 7 for Black / row 1)
+      if (from.row === startRow) {
+        tryAdd(from.row + dir * 2, from.col);
       }
       break;
     }
@@ -221,8 +237,13 @@ export function getLegalSwapTargets(board: BoardGrid, from: Coord): Coord[] {
   return targets;
 }
 
-export function isLegalSwapTarget(board: BoardGrid, from: Coord, to: Coord): boolean {
-  const targets = getLegalSwapTargets(board, from);
+export function isLegalSwapTarget(
+  board: BoardGrid,
+  from: Coord,
+  to: Coord,
+  enforceColorDirection = false
+): boolean {
+  const targets = getLegalSwapTargets(board, from, enforceColorDirection);
   return targets.some((t) => t.row === to.row && t.col === to.col);
 }
 

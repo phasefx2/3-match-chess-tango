@@ -1,14 +1,35 @@
 import { X } from 'lucide-react';
-import { getRankForScore, PIECE_META, PIECE_ORDER } from '../game/chessRules';
-import { GameMode, HighScoreRecord } from '../game/types';
+import { getRankForScore, MATERIAL_SORT_ORDER, PIECE_META, PIECE_ORDER } from '../game/chessRules';
+import { computeMaterialAdvantage } from '../game/engine';
+import { BoardThemeSpec } from '../game/themes';
+import {
+  CapturedPiecesState,
+  ColorMode,
+  DuelOutcome,
+  DuelTargetMargin,
+  GameMode,
+  HighScoreRecord,
+  PieceColor,
+  PieceStyle,
+} from '../game/types';
 import { ChessPieceIcon } from './ChessPieceIcon';
 import { MovementPreviewGrid } from './MovementPreviewGrid';
 
 interface PieceGuideModalProps {
+  pieceStyle: PieceStyle;
+  colorMode: ColorMode;
+  quirkyEyes: boolean;
+  boardTheme: BoardThemeSpec;
   onClose: () => void;
 }
 
-export function PieceGuideModal({ onClose }: PieceGuideModalProps) {
+export function PieceGuideModal({
+  pieceStyle,
+  colorMode,
+  quirkyEyes,
+  boardTheme,
+  onClose,
+}: PieceGuideModalProps) {
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
@@ -24,7 +45,7 @@ export function PieceGuideModal({ onClose }: PieceGuideModalProps) {
         <div className="flex items-center justify-between gap-4 pb-4 border-b border-white/10">
           <div>
             <h2 id="piece-guide-title" className="text-2xl font-semibold text-[#F6F1E7]">
-              Piece Movement & Scoring Guide
+              Piece Movement &amp; Scoring Guide
             </h2>
             <p className="mt-1 text-sm text-[#A39D94]">
               Swap any piece with a different piece along its legal chess pattern to form lines of
@@ -42,21 +63,38 @@ export function PieceGuideModal({ onClose }: PieceGuideModalProps) {
         </div>
 
         <div className="mt-5 grid grid-cols-1 md:grid-cols-2 gap-4">
-          {PIECE_ORDER.map((type) => {
+          {PIECE_ORDER.map((type, idx) => {
             const meta = PIECE_META[type];
+            const side: PieceColor = idx % 2 === 0 ? 'w' : 'b';
             return (
               <div
                 key={type}
                 className="flex items-start gap-4 rounded-lg bg-[#1C212A] border border-[#2B3240] p-4"
               >
-                <MovementPreviewGrid type={type} size="sm" />
+                <MovementPreviewGrid
+                  type={type}
+                  size="sm"
+                  pieceStyle={pieceStyle}
+                  colorMode={colorMode}
+                  side={side}
+                  quirkyEyes={quirkyEyes}
+                  boardTheme={boardTheme}
+                />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <div className="w-5 h-5 shrink-0">
-                      <ChessPieceIcon type={type} />
+                      <ChessPieceIcon
+                        type={type}
+                        pieceStyle={pieceStyle}
+                        colorMode={colorMode}
+                        side={side}
+                        quirkyEyes={quirkyEyes}
+                      />
                     </div>
                     <h3 className="text-base font-semibold text-[#F6F1E7]">{meta.name}</h3>
-                    <span className="text-xs font-mono text-[#9C978E]">({meta.notation})</span>
+                    <span className="text-xs font-mono text-[#9C978E]">
+                      ({meta.notation} · {meta.materialValue} pt{meta.materialValue === 1 ? '' : 's'})
+                    </span>
                   </div>
                   <p className="mt-1.5 text-xs text-[#C6C0B6] leading-relaxed">
                     {meta.movementDetail}
@@ -67,25 +105,20 @@ export function PieceGuideModal({ onClose }: PieceGuideModalProps) {
           })}
         </div>
 
-        <div className="mt-6 pt-5 border-t border-white/10 grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+        <div className="mt-6 pt-5 border-t border-white/10 grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
           <div>
-            <div className="font-semibold text-[#F6F1E7]">Check (Match 4)</div>
+            <div className="font-semibold text-[#F6F1E7]">Check (Match 4) &amp; Checkmate (5+)</div>
             <p className="mt-1 text-[#A39D94] leading-relaxed">
-              Scores 220 base points and awards +1 bonus move in Classic or +2 seconds in Blitz.
+              Match 4 for 220 base pts (+1 move / +2s). Match 5+ or L/T intersections for a 3×3
+              Royal Blast, 450+ base pts, and +2 moves / +4s.
             </p>
           </div>
           <div>
-            <div className="font-semibold text-[#F6F1E7]">Checkmate (Match 5 / L / T)</div>
+            <div className="font-semibold text-[#F6F1E7]">2-Color &amp; Material Duel Rules</div>
             <p className="mt-1 text-[#A39D94] leading-relaxed">
-              Triggers a 3×3 Royal Blast around the match center, scores 450+ base points, and
-              awards +2 moves or +4 seconds.
-            </p>
-          </div>
-          <div>
-            <div className="font-semibold text-[#F6F1E7]">Rank 8 Promotion</div>
-            <p className="mt-1 text-[#A39D94] leading-relaxed">
-              Matching a Pawn on the top row (Rank 8) awards a +250 promotion bonus and drops a new
-              Queen onto that file.
+              White pawns advance toward Rank 8; Black pawns advance toward Rank 1. Mixed-color
+              matches score points, while pure same-color matches also capture an opposite-color
+              piece (P=1, N=3, B=3, K=4, R=5, Q=9) to the board edge!
             </p>
           </div>
         </div>
@@ -101,9 +134,14 @@ interface HighScoresModalProps {
 
 export function HighScoresModal({ records, onClose }: HighScoresModalProps) {
   const rows = [
-    { label: 'Classic (25 Moves)', score: records.classic },
-    { label: 'Blitz (90 Seconds)', score: records.blitz },
-    { label: 'Zen (Endless)', score: records.zen },
+    { label: 'Classic (25 Moves)', score: records.classic, sub: '' },
+    { label: 'Blitz (90 Seconds)', score: records.blitz, sub: '' },
+    { label: 'Zen (Endless)', score: records.zen, sub: '' },
+    {
+      label: 'Material Duel (±4 / ±6 / ±8)',
+      score: records.duel,
+      sub: `${records.duelWins}W – ${records.duelLosses}L`,
+    },
   ];
 
   return (
@@ -140,7 +178,11 @@ export function HighScoresModal({ records, onClose }: HighScoresModalProps) {
                 <div>
                   <div className="text-sm font-medium text-[#F1ECE2]">{row.label}</div>
                   <div className="text-xs text-[#9C978E]">
-                    {row.score > 0 ? rank.title : 'Unplayed'}
+                    {row.sub
+                      ? row.sub
+                      : row.score > 0
+                        ? rank.title
+                        : 'Unplayed'}
                   </div>
                 </div>
                 <div className="font-mono tabular-nums text-lg font-semibold text-[#F0C15A]">
@@ -168,6 +210,13 @@ interface GameOverModalProps {
   maxCombo: number;
   matchesCleared: number;
   promotions: number;
+  duelOutcome?: DuelOutcome;
+  duelSide?: PieceColor;
+  duelTarget?: DuelTargetMargin;
+  captured?: CapturedPiecesState;
+  movesMade?: number;
+  pieceStyle?: PieceStyle;
+  quirkyEyes?: boolean;
   onPlayAgain: () => void;
   onReturnTitle: () => void;
 }
@@ -180,11 +229,35 @@ export function GameOverModal({
   maxCombo,
   matchesCleared,
   promotions,
+  duelOutcome = null,
+  duelSide = 'w',
+  duelTarget = 6,
+  captured,
+  movesMade = 0,
+  pieceStyle = 'quirky',
+  quirkyEyes = true,
   onPlayAgain,
   onReturnTitle,
 }: GameOverModalProps) {
   const rank = getRankForScore(score);
-  const modeLabel = mode === 'classic' ? 'Classic' : mode === 'blitz' ? 'Blitz' : 'Zen';
+  const modeLabel =
+    mode === 'classic'
+      ? 'Classic'
+      : mode === 'blitz'
+        ? 'Blitz'
+        : mode === 'duel'
+          ? 'Material Duel'
+          : 'Zen';
+
+  const netAdv = captured ? computeMaterialAdvantage(captured) : 0;
+  const playerLead = duelSide === 'w' ? netAdv : -netAdv;
+  const isVictory = mode === 'duel' && duelOutcome === 'victory';
+  const isDefeat = mode === 'duel' && duelOutcome === 'defeat';
+
+  const sortByValue = (list: CapturedPiecesState['byWhite']) => {
+    const order = new Map(MATERIAL_SORT_ORDER.map((t, i) => [t, i]));
+    return [...list].sort((a, b) => (order.get(a) ?? 99) - (order.get(b) ?? 99));
+  };
 
   return (
     <div
@@ -195,11 +268,31 @@ export function GameOverModal({
     >
       <div className="w-full max-w-md rounded-xl bg-[#161A21] border border-[#3A3228] shadow-2xl p-6 text-center">
         <p className="text-xs text-[#C9B99F]">
-          {modeLabel} Complete · {rank.title}
+          {modeLabel}
+          {mode === 'duel'
+            ? ` · Playing ${duelSide === 'w' ? 'White' : 'Black'} (±${duelTarget})`
+            : ` · ${rank.title}`}
         </p>
-        <h2 id="game-over-title" className="mt-1.5 text-3xl font-semibold text-[#F6F1E7]">
-          Match Concluded
+        <h2
+          id="game-over-title"
+          className={`mt-1.5 text-3xl font-semibold ${
+            isVictory
+              ? 'text-[#6EE7B7]'
+              : isDefeat
+                ? 'text-[#FDA4AF]'
+                : 'text-[#F6F1E7]'
+          }`}
+        >
+          {isVictory ? 'Victory!' : isDefeat ? 'Defeat' : 'Match Concluded'}
         </h2>
+
+        {mode === 'duel' && (
+          <p className="mt-1 text-xs text-[#B6B0A6]">
+            {isVictory
+              ? `Reached ${playerLead >= 0 ? `+${playerLead}` : playerLead} material lead in ${movesMade} moves.`
+              : `Opponent reached ${Math.abs(playerLead)} material lead after ${movesMade} moves.`}
+          </p>
+        )}
 
         <div className="mt-5 py-4 border-y border-white/10">
           <div className="text-xs text-[#9C978E]">Final Score</div>
@@ -212,6 +305,51 @@ export function GameOverModal({
               : `Personal best · ${bestScore.toLocaleString()}`}
           </div>
         </div>
+
+        {mode === 'duel' && captured && (
+          <div className="mt-4 rounded-lg bg-[#11151B] border border-white/8 p-3 space-y-2 text-left text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[#CFCAC0] font-medium">White captured:</span>
+              <div className="flex items-center gap-0.5 flex-wrap justify-end">
+                {captured.byWhite.length === 0 ? (
+                  <span className="text-[#7D7870]">None</span>
+                ) : (
+                  sortByValue(captured.byWhite).map((t, i) => (
+                    <div key={i} className="w-4 h-4">
+                      <ChessPieceIcon
+                        type={t}
+                        pieceStyle={pieceStyle}
+                        colorMode="two-color"
+                        side="b"
+                        quirkyEyes={quirkyEyes}
+                      />
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[#CFCAC0] font-medium">Black captured:</span>
+              <div className="flex items-center gap-0.5 flex-wrap justify-end">
+                {captured.byBlack.length === 0 ? (
+                  <span className="text-[#7D7870]">None</span>
+                ) : (
+                  sortByValue(captured.byBlack).map((t, i) => (
+                    <div key={i} className="w-4 h-4">
+                      <ChessPieceIcon
+                        type={t}
+                        pieceStyle={pieceStyle}
+                        colorMode="two-color"
+                        side="w"
+                        quirkyEyes={quirkyEyes}
+                      />
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
         <div className="mt-4 grid grid-cols-3 gap-3 text-center">
           <div>
@@ -228,9 +366,11 @@ export function GameOverModal({
           </div>
           <div>
             <div className="font-mono tabular-nums text-lg font-semibold text-[#F1ECE2]">
-              {promotions}
+              {mode === 'duel' ? movesMade : promotions}
             </div>
-            <div className="text-[11px] text-[#9C978E]">Promotions</div>
+            <div className="text-[11px] text-[#9C978E]">
+              {mode === 'duel' ? 'Moves' : 'Promotions'}
+            </div>
           </div>
         </div>
 
