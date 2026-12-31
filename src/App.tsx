@@ -863,7 +863,7 @@ export default function App() {
             }}
             className="font-display text-lg font-semibold tracking-tight text-[#F6F1E7] hover:text-[#F0C15A] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Gambit Match
+            Match-3 Chess Piece Tango
           </button>
 
           <nav className="hidden sm:flex items-center gap-6 text-sm font-medium text-[#B6B0A6]">

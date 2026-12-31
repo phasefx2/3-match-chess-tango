@@ -1,5 +1,5 @@
 {
-  "name": "Gambit Match",
+  "name": "Match-3 Chess Piece Tango",
   "description": "A tactical Match-3 puzzle game played on an 8×8 chessboard where every swap obeys authentic chess piece movement.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
